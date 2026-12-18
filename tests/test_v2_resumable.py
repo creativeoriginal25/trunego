@@ -314,3 +314,83 @@ def test_one_to_many_agreement_sandbox_payment_and_capacity():
     blocked = fl1.post(f"/api/v2/negotiations/{c2_neg['neg_id']}/approve-deal", json={"approved": True})
     assert blocked.status_code == 409
     assert "capacity" in blocked.json()["detail"].lower()
+
+
+def test_simplified_3step_client_and_atomic_freelancer_ux():
+    fl = _user("freelancer", "OneClick Fl")
+    cl = _user("client", "OneClick Cl")
+
+    # 1. Freelancer NL extraction strips private minimum and reports only missing fields
+    ex_partial = fl.post("/api/v2/freelancer/extract", json={"text": "I build websites for ₹25,000."}).json()
+    assert ex_partial["listed_price"] == 25000
+    assert "private_min_fee" in ex_partial["missing_fields"]
+    assert "delivery_days" in ex_partial["missing_fields"]
+
+    ex_full = fl.post("/api/v2/freelancer/extract", json={
+        "text": "I build full-stack websites for ₹25,000. My private minimum is ₹19,000 and I deliver within 10 days."
+    }).json()
+    assert ex_full["listed_price"] == 25000
+    assert ex_full["private_min_fee"] == 19000
+    assert ex_full["delivery_days"] == 10
+    assert "19000" not in ex_full["public_description"] and "19,000" not in ex_full["public_description"]
+
+    # Validation failure rolls back atomically (never leaves partial service)
+    bad = fl.post("/api/v2/freelancer/activate", json={
+        "title": "Bad Floor Test", "description": "Testing rollback", "listed_price": 20000,
+        "private_min_fee": 25000, "delivery_days": 10,
+    })
+    assert bad.status_code == 422
+
+    # 2. One-click Freelancer Activate creates public service + private policy without leaking floor
+    act = fl.post("/api/v2/freelancer/activate", json={
+        "title": ex_full["title"],
+        "description": "Full-stack responsive website with payment integration and tests. My private minimum is 19000.",
+        "category": "web-dev",
+        "listed_price": 25000,
+        "private_min_fee": 19000,
+        "delivery_days": 10,
+    })
+    assert act.status_code == 200, act.text
+    sid = act.json()["service"]["id"]
+    assert act.json()["message"] == "Your AI agent is active."
+    assert "19000" not in act.json()["service"]["description"]
+
+    # 3. Missing budget triggers clear 422 clarification
+    assert cl.post("/api/v2/negotiate-auto", json={"instruction": "I need an e-commerce website"}).status_code == 422
+
+    # 4. General NL prompt matches even when listed_price (25,000) > client max_budget (21,000)!
+    auto = cl.post("/api/v2/negotiate-auto", json={
+        "instruction": "I need an e-commerce website within ₹21,000, delivered in 14 days. Minimum 7 pages acceptable. Payment integration is compulsory.",
+        "provider": "mock",
+        "sync": True,
+    })
+    assert auto.status_code == 200, auto.text
+    ad = auto.json()
+    assert ad["suitable_count"] >= 1
+    assert "19000" not in json.dumps(ad)
+    assert ad["view"]["status"] in ("PROPOSAL_READY", "WAITING_FOR_CLIENT")
+
+    # 5. Explicit service_id forces 1-to-1 -> mutual approve -> sign -> sandbox pay
+    one = cl.post("/api/v2/negotiate-auto", json={
+        "instruction": "Need this website under ₹21,500 in 14 days, 7 pages acceptable.",
+        "service_id": sid,
+        "provider": "mock",
+        "sync": True,
+    }).json()
+    assert one["mode"] == "one_to_one"
+    assert one["view"]["status"] == "PROPOSAL_READY"
+    nid = one["recommended_neg_id"]
+    cl.post(f"/api/v2/negotiations/{nid}/approve-deal", json={"approved": True})
+    both = fl.post(f"/api/v2/negotiations/{nid}/approve-deal", json={"approved": True}).json()
+    pid = both["project_id"]
+    cl.post(f"/api/marketplace/projects/{pid}/agreement/sign", json={"typed_name": "OneClick Cl", "consent": True})
+    fl.post(f"/api/marketplace/projects/{pid}/agreement/sign", json={"typed_name": "OneClick Fl", "consent": True})
+    cl.post(f"/api/marketplace/projects/{pid}/payment/order")
+    paid = cl.post(f"/api/marketplace/projects/{pid}/payment/sandbox-complete").json()
+    assert paid["project"]["status"] == "project_confirmed"
+
+    # 6. Simplified HTML hooks present
+    page = cl.get("/marketplace").text
+    for expected in ("What would you like to get done?", "What service do you offer?", "Negotiate for Me", "Activate My AI Agent", "Your AI agent is active.", "Demo Lab"):
+        assert expected in page
+

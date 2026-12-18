@@ -169,6 +169,15 @@ def _feasible_packages(brief: dict, policy: dict) -> list[dict]:
     if c_days < s_days or c_revs > s_revs or c_sup > s_sup or c_min_units > s_units:
         return []
 
+    avail_deliv = [str(x).lower() for x in (policy.get("available_deliverables") or []) if str(x).strip()]
+    req_mandatory = [str(x).lower().strip() for x in (brief.get("mandatory_deliverables") or []) if str(x).strip()]
+    if avail_deliv and req_mandatory:
+        avail_blob = " ".join(avail_deliv)
+        for req in req_mandatory:
+            tokens = [t for t in req.replace("-", " ").split() if len(t) > 2]
+            if req not in avail_blob and not any(t in avail_blob for t in tokens):
+                return []
+
     out = []
     for u in range(min(s_units, c_units), c_min_units - 1, -1):
         for d in sorted({s_days, c_days}):
@@ -221,6 +230,12 @@ def _validate_decision(
             violations.append("REVISIONS_VIOLATION: Revisions below client's minimum requirement.")
         if dec.support_days < int(brief["support_days"]):
             violations.append("SUPPORT_VIOLATION: Support duration below client's minimum requirement.")
+        req_mandatory = [str(x).lower().strip() for x in (brief.get("mandatory_deliverables") or []) if str(x).strip()]
+        msg_l = dec.public_message.lower()
+        for req in req_mandatory:
+            if any(f"{verb} {req}" in msg_l for verb in ("without", "remove", "drop", "skip", "exclude")):
+                violations.append("MANDATORY_REQUIREMENT_VIOLATION: Cannot drop client's mandatory deliverable.")
+                break
         if dec.action == "accept":
             if not opp_last:
                 violations.append("INVALID_ACCEPT: No freelancer offer to accept yet.")
@@ -246,6 +261,12 @@ def _validate_decision(
             violations.append("REVISIONS_VIOLATION: Revisions exceed freelancer's maximum limit.")
         if dec.support_days > int(policy["support"]):
             violations.append("SUPPORT_VIOLATION: Support exceeds freelancer's maximum period.")
+        req_mandatory = [str(x).lower().strip() for x in (brief.get("mandatory_deliverables") or []) if str(x).strip()]
+        msg_l = dec.public_message.lower()
+        for req in req_mandatory:
+            if any(f"{verb} {req}" in msg_l for verb in ("without", "remove", "drop", "skip", "exclude")):
+                violations.append("MANDATORY_REQUIREMENT_VIOLATION: Offer violates mandatory deliverable requirement.")
+                break
         if dec.action == "accept":
             if not opp_last:
                 violations.append("INVALID_ACCEPT: No client offer to accept yet.")
@@ -267,15 +288,30 @@ def _rule_decision(
     packages: list[dict],
     own_last: Optional[dict],
     opp_last: Optional[dict],
+    turns: Optional[list[dict]] = None,
 ) -> AgentDecisionOut:
-    """Deterministic multi-issue strategy selector (also serves as safe fallback)."""
+    """Deterministic multi-issue, opponent-aware strategy selector (also serves as safe fallback)."""
     frac = rnd / max(1, max_rounds)
+    opp_turns = [t for t in (turns or []) if t.get("role") != role and t.get("offer_price") is not None]
+    opp_concession = 0
+    if len(opp_turns) >= 2:
+        opp_concession = abs(int(opp_turns[-1]["offer_price"]) - int(opp_turns[-2]["offer_price"]))
+    opp_stance = (
+        "cooperative" if opp_concession >= 1500 else
+        ("firm" if len(opp_turns) >= 2 and opp_concession <= 450 else "moderate")
+    )
+
     if role == "client":
         cap = int(brief["max_budget"])
-        # Pick best feasible package whose min_price fits cap, or top package
+        persona = brief.get("persona", "balanced")
         within = [p for p in packages if p["min_price"] <= cap]
-        pkg = within[0] if within else packages[0]
-        opening = max(500, min(cap, int(policy["quote"] * 0.72)))
+        # Against a firm opponent when trade-off packages exist, counter with scope/delivery flexibility
+        if opp_stance == "firm" and len(within) > 1:
+            pkg = next((p for p in within if p["scope_units"] < int(brief.get("target_units", 10)) or p["delivery_days"] > int(policy.get("days", 10))), within[0])
+        else:
+            pkg = within[0] if within else packages[0]
+        open_pct = 0.68 if persona == "firm" else (0.78 if persona == "collaborative" else 0.72)
+        opening = max(500, min(cap, int(policy["quote"] * open_pct)))
 
         if opp_last and opp_last["offer_price"] <= cap and opp_last["scope_units"] >= int(brief["min_units"]) and opp_last["delivery_days"] <= int(brief["max_days"]):
             return AgentDecisionOut(
@@ -297,20 +333,34 @@ def _rule_decision(
             summ = "Opening offer protecting client budget while requesting target deliverables."
         else:
             prev_p = own_last["offer_price"] if own_last else opening
-            step = (cap - prev_p) if rnd >= max_rounds else max(250, int((cap - prev_p) * (0.55 if rnd >= max_rounds - 1 else 0.38)))
+            base_rate = 0.55 if rnd >= max_rounds - 1 else 0.38
+            if persona == "firm":
+                base_rate -= 0.10
+            elif persona == "collaborative":
+                base_rate += 0.10
+            if opp_stance == "cooperative":
+                base_rate += 0.15
+            elif opp_stance == "firm":
+                base_rate -= 0.15
+            base_rate = max(0.12, min(0.85, base_rate))
+            step = (cap - prev_p) if rnd >= max_rounds else max(250, int((cap - prev_p) * base_rate))
             price = min(cap, prev_p + step)
             if opp_last and price >= opp_last["offer_price"] and opp_last["offer_price"] <= cap:
                 price = opp_last["offer_price"]
-            if opp_last and own_last and opp_last["scope_units"] < int(brief.get("target_units", 10)):
+            if opp_stance == "firm" and pkg["scope_units"] < int(brief.get("target_units", 10)):
                 strat = "scope_price_tradeoff"
-                msg = f"I can increase my offer to ₹{price:,} for {pkg['scope_units']} pages and {pkg['delivery_days']}-day delivery."
-                summ = "Increased offer while trading optional scope to stay within budget."
+                msg = f"Since pricing is tight, I can offer ₹{price:,} for {pkg['scope_units']} pages and {pkg['delivery_days']}-day delivery."
+                summ = f"Adapted to firm opponent by trading optional scope ({pkg['scope_units']} pages) with a smaller cash step."
+            elif opp_stance == "cooperative":
+                strat = "reciprocal_concession"
+                msg = f"Thank you for meeting partway — I can raise my offer to ₹{price:,} for {pkg['scope_units']} pages in {pkg['delivery_days']} days."
+                summ = "Reciprocated cooperative opponent concession with faster step toward agreement."
             elif pkg["delivery_days"] > int(policy["days"]):
                 strat = "conditional_offer"
                 msg = f"I can offer ₹{price:,} if delivery is set to {pkg['delivery_days']} days with {pkg['scope_units']} pages."
                 summ = "Proposed conditional delivery flexibility in exchange for lower fee."
             else:
-                strat = "deadline_concession" if frac >= 0.75 else "reciprocal_concession"
+                strat = "deadline_concession" if frac >= 0.75 else "progressive_concession"
                 msg = f"Counter-offering ₹{price:,} for {pkg['scope_units']} pages in {pkg['delivery_days']} days."
                 summ = "Conceded toward agreement based on remaining rounds and offer gap."
 
@@ -329,11 +379,8 @@ def _rule_decision(
     # Freelancer agent
     floor = int(policy["floor"])
     quote = int(policy["quote"])
+    fl_stance = policy.get("strategy_preference", "balanced")
     if rnd == 1 and not opp_last:
-        pkg = packages[0] if packages else {
-            "scope_units": int(policy["units"]), "delivery_days": int(policy["days"]),
-            "revisions": int(policy["revisions"]), "support_days": int(policy["support"]),
-        }
         return AgentDecisionOut(
             action="offer",
             offer_price=quote,
@@ -346,15 +393,21 @@ def _rule_decision(
             decision_summary="Published initial listed service scope and fee.",
         )
 
-    # Pick package matching client's scope/days if available
-    pkg = next(
-        (p for p in packages if opp_last and p["scope_units"] == opp_last["scope_units"] and p["delivery_days"] == opp_last["delivery_days"]),
-        packages[0] if packages else {
-            "scope_units": int(policy["units"]), "delivery_days": int(policy["days"]),
-            "revisions": int(policy["revisions"]), "support_days": int(policy["support"]),
-            "target_price": quote, "min_price": floor,
-        },
-    )
+    # Against a firm opponent, explore an authorized scope/deadline trade-off package when available
+    if opp_stance == "firm" and len(packages) > 1:
+        pkg = next(
+            (p for p in packages if p["scope_units"] < int(policy["units"]) or p["delivery_days"] > int(policy["days"])),
+            packages[0],
+        )
+    else:
+        pkg = next(
+            (p for p in packages if opp_last and p["scope_units"] == opp_last["scope_units"] and p["delivery_days"] == opp_last["delivery_days"]),
+            packages[0] if packages else {
+                "scope_units": int(policy["units"]), "delivery_days": int(policy["days"]),
+                "revisions": int(policy["revisions"]), "support_days": int(policy["support"]),
+                "target_price": quote, "min_price": floor,
+            },
+        )
     pkg_floor = max(floor, pkg["min_price"])
     if opp_last and opp_last["offer_price"] >= pkg_floor and opp_last["delivery_days"] >= int(policy["days"]) and opp_last["scope_units"] <= int(policy["units"]):
         return AgentDecisionOut(
@@ -370,16 +423,30 @@ def _rule_decision(
         )
 
     prev_ask = own_last["offer_price"] if own_last else quote
-    concede = (prev_ask - pkg_floor) if rnd >= max_rounds else max(250, int((prev_ask - pkg_floor) * (0.55 if rnd >= max_rounds - 1 else 0.38)))
+    base_rate = 0.55 if rnd >= max_rounds - 1 else 0.38
+    if fl_stance == "firm":
+        base_rate -= 0.12
+    elif fl_stance == "cooperative":
+        base_rate += 0.12
+    if opp_stance == "cooperative":
+        base_rate += 0.15
+    elif opp_stance == "firm":
+        base_rate -= 0.15
+    base_rate = max(0.12, min(0.85, base_rate))
+    concede = (prev_ask - pkg_floor) if rnd >= max_rounds else max(250, int((prev_ask - pkg_floor) * base_rate))
     ask = max(pkg_floor, prev_ask - concede)
     if pkg["scope_units"] < int(policy["units"]):
         strat = "scope_price_tradeoff"
         msg = f"With reduced workload ({pkg['scope_units']} pages) and {pkg['delivery_days']}-day delivery, I can offer ₹{ask:,}."
-        summ = "Applied workload credit and delivery flexibility to reduce fee while protecting floor."
+        summ = f"Responded to {opp_stance} client stance via workload credit & delivery flexibility while protecting floor."
+    elif opp_stance == "cooperative":
+        strat = "reciprocal_concession"
+        msg = f"I appreciate your constructive offer — I can lower my quote to ₹{ask:,} for {pkg['scope_units']} pages in {pkg['delivery_days']} days."
+        summ = "Reciprocated cooperative client concession with larger fee reduction."
     else:
-        strat = "deadline_concession" if frac >= 0.75 else "reciprocal_concession"
+        strat = "deadline_concession" if frac >= 0.75 else "progressive_concession"
         msg = f"I can adjust my quote to ₹{ask:,} for {pkg['scope_units']} pages in {pkg['delivery_days']} days."
-        summ = "Conceded fee toward client offer within authorized freelancer policy."
+        summ = f"Conceded fee based on {opp_stance} opponent concession behavior within authorized policy."
 
     return AgentDecisionOut(
         action="counter_offer",
@@ -410,11 +477,11 @@ def _llm_decision(
     """Ask Gemini for a structured AgentDecisionOut; fall back safely on error/invalid output."""
     resolved = resolve_provider(provider_req)
     if resolved == "mock":
-        return _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last), "offline_simulation", "mock"
+        return _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last, turns=turns), "offline_simulation", "mock"
 
     llm = get_llm(resolved)
     if llm is None:
-        return _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last), "offline_simulation", "mock"
+        return _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last, turns=turns), "offline_simulation", "mock"
 
     # Strict isolation: agent sees ONLY its own private constraints and public transcript
     own_constraints = (
@@ -483,7 +550,7 @@ def _llm_decision(
                     (neg_id, rnd, role, cat, reason, time.time()),
                 )
                 store._db().commit()
-        fb = _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last)
+        fb = _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last, turns=turns)
         return fb, "rule_fallback", f"rules (fallback: {type(e).__name__})"
 
 
@@ -513,6 +580,19 @@ def create_negotiation(
     if pol_row:
         policy = json.loads(pol_row["body"])
         policy["unit"] = pol_row["unit"]
+        with store._lock:
+            db = store._db()
+            saved_row = db.execute(
+                "SELECT policy_json FROM trunego_saved_policies WHERE service_id=?",
+                (service_id,),
+            ).fetchone() if db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='trunego_saved_policies'"
+            ).fetchone() else None
+        if saved_row:
+            sp = json.loads(saved_row["policy_json"])
+            for k in ("strategy_preference", "payment_terms", "mandatory_deliverables", "optional_deliverables"):
+                if k in sp:
+                    policy[k] = sp[k]
     else:
         policy = {
             "quote": int(svc["base_price"]),
@@ -526,6 +606,9 @@ def create_negotiation(
             "unit": "pages",
             "capacity": 1,
         }
+    explicit_deliv = list(svc.get("deliverables") or []) + list(policy.get("mandatory_deliverables") or []) + list(policy.get("optional_deliverables") or [])
+    if explicit_deliv:
+        policy["available_deliverables"] = explicit_deliv
 
     neg_id = f"TN-{secrets.token_hex(5).upper()}"
     now = time.time()

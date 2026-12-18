@@ -172,3 +172,106 @@ def extract_client_brief(text: str, use_llm: bool = False) -> dict:
         priority=priority,
         extraction_method="deterministic",
     ).model_dump()
+
+
+_PRIVATE_MIN_PHRASE_RE = re.compile(
+    r"(?:^|[.;,]\s*)(?:my\s+)?(?:private\s+|secret\s+|confidential\s+)?(?:minimum|min|floor|walk[\s-]?away|lowest)\b[^.;]*[.;]?",
+    re.IGNORECASE,
+)
+
+
+def sanitize_public_service_text(text: str) -> str:
+    """Strip any confidential minimum-fee or floor clauses so private limits are never published."""
+    cleaned = _PRIVATE_MIN_PHRASE_RE.sub(" ", text or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,;")
+    return cleaned or "Custom freelance service"
+
+
+class FreelancerBriefExtracted(BaseModel):
+    title: str = Field(min_length=3, max_length=120)
+    public_description: str = Field(min_length=5, max_length=400)
+    category: str = "web-dev"
+    listed_price: Optional[int] = Field(default=None, ge=500, le=10_000_000)
+    private_min_fee: Optional[int] = Field(default=None, ge=500, le=10_000_000)
+    delivery_days: Optional[int] = Field(default=None, ge=1, le=365)
+    missing_fields: list[str] = Field(default_factory=list)
+    clarification_prompt: Optional[str] = None
+    extraction_method: str = "deterministic"
+
+
+def _detect_category(s: str) -> str:
+    sl = s.lower()
+    if any(w in sl for w in ("ui/ux", "figma", "wireframe", "design", "prototype")):
+        return "ui-ux"
+    if any(w in sl for w in ("mobile", "android", "ios", "flutter", "react native")):
+        return "app-dev"
+    if any(w in sl for w in ("logo", "brand", "graphic", "poster")):
+        return "graphic-design"
+    if any(w in sl for w in ("video", "reel", "youtube", "motion", "editing")):
+        return "video-editing"
+    if any(w in sl for w in ("seo", "marketing", "ads", "campaign")):
+        return "digital-marketing"
+    return "web-dev"
+
+
+def extract_freelancer_brief(text: str, use_llm: bool = False) -> dict:
+    """Extract 4 freelancer setup fields from NL/voice text and ask only for missing required values."""
+    raw = (text or "").strip()
+    if len(raw) < 5:
+        raise ValueError("Describe your service, listed price, private minimum fee, and delivery days.")
+
+    s = normalize_spoken_numbers(raw)
+    listed_m = re.search(
+        r"(?:for|at|listed(?:\s+price)?(?:\s+is)?|price(?:\s+is)?|quote(?:\s+is)?|charge)\s*(?:₹|rs\.?|inr)?\s*(\d+)\b(?!\s*(?:days?|d)\b)",
+        s,
+    )
+    min_m = re.search(
+        r"(?:private\s+min(?:imum)?|min(?:imum)?(?:\s+fee|\s+price)?|floor|lowest|walk[\s-]?away)(?:\s+is|\s+of)?\s*(?:₹|rs\.?|inr)?\s*(\d+)\b(?!\s*(?:days?|d)\b)",
+        s,
+    )
+    days_m = re.search(r"\b(\d+)[\s-]*(?:days?|d)\b", s)
+
+    listed_price = int(listed_m.group(1)) if listed_m else None
+    private_min = int(min_m.group(1)) if min_m else None
+    delivery_days = int(days_m.group(1)) if days_m else None
+
+    if listed_price is None:
+        all_amts = [int(a) for a in re.findall(r"(?:₹|rs\.?|inr)\s*(\d+)\b", s)]
+        if all_amts:
+            listed_price = max(all_amts)
+            if private_min is None and len(all_amts) >= 2:
+                private_min = min(all_amts)
+
+    public_desc = sanitize_public_service_text(raw)
+    # Build clean short service title from first clause without price/days boilerplate
+    title_cand = re.sub(r"\b(?:for|at)\s*(?:₹|rs\.?|inr)?\s*[\d,]+\b.*$", "", public_desc, flags=re.IGNORECASE).strip(" .,")
+    title_cand = re.sub(r"^i\s+(?:build|create|design|offer|provide|make|develop)\s+", "", title_cand, flags=re.IGNORECASE).strip()
+    title = (title_cand[:80].title() if len(title_cand) >= 4 else "Custom Freelance Service")
+
+    missing = []
+    if not listed_price or listed_price < 500:
+        missing.append("listed_price")
+        listed_price = None
+    if not private_min or private_min < 500:
+        missing.append("private_min_fee")
+        private_min = None
+    if not delivery_days or delivery_days < 1:
+        missing.append("delivery_days")
+        delivery_days = None
+
+    clar = None
+    if missing:
+        labels = {"listed_price": "listed price (INR)", "private_min_fee": "private minimum fee (INR)", "delivery_days": "delivery time (days)"}
+        clar = "Please enter: " + ", ".join(labels[m] for m in missing) + "."
+
+    return FreelancerBriefExtracted(
+        title=title,
+        public_description=public_desc if len(public_desc) >= 5 else f"{title} deliverables and support.",
+        category=_detect_category(raw),
+        listed_price=listed_price,
+        private_min_fee=private_min,
+        delivery_days=delivery_days,
+        missing_fields=missing,
+        clarification_prompt=clar,
+        extraction_method="deterministic",
+    ).model_dump()

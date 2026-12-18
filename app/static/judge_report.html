@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TruNego V2 — Judge Verification Report</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 28px auto; max-width: 1120px; color: #111827; line-height: 1.5; padding: 0 16px; }
+  h1, h2 { color: #0f172a; margin-top: 26px; }
+  .meta { background: #f1f5f9; padding: 12px 16px; border-radius: 10px; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 22px; font-size: 13px; }
+  th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f8fafc; }
+  .pass { color: #047857; font-weight: 700; }
+  .fail { color: #b91c1c; font-weight: 700; }
+  code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>TruNego V2 — Comprehensive Judge Verification Report</h1>
+  <div class="meta">
+    <strong>Generated:</strong> 2026-12-18 21:06:05 UTC &nbsp;|&nbsp;
+    <strong>Engine:</strong> <code>app/negotiation_engine.py</code> &amp; <code>app/negotiation_v2.py</code> &nbsp;|&nbsp;
+    <strong>Test DB:</strong> Isolated <code>:memory:</code> SQLite (production DB &amp; credentials untouched)
+  </div>
+
+  <h2>1. Architecture Split: Gemini vs Deterministic Python</h2>
+  <ul>
+    <li><strong>What Gemini decides (<code>_llm_decision</code>):</strong> Generates full structured JSON matching Pydantic <code>AgentDecisionOut</code> (<code>action</code>, <code>offer_price</code>, <code>scope_units</code>, <code>delivery_days</code>, <code>revisions</code>, <code>support_days</code>, <code>strategy</code>, <code>public_message</code>, <code>decision_summary</code>) — NOT merely concession speed.</li>
+    <li><strong>What deterministic Python decides:</strong> Pre-computes compatible packages (<code>_feasible_packages</code>), enforces Human-in-the-Loop pauses (<code>WAITING_FOR_CLIENT</code> / <code>WAITING_FOR_FREELANCER</code>), runs hard limit &amp; privacy leak guardrails (<code>_validate_decision</code> + <code>detect_leaks</code>), logs blocked drafts to <code>trunego_guardrail_events</code>, and executes <code>_rule_decision</code> when in <code>mock</code> mode or on <code>ProviderError</code> / invalid LLM output (<code>rule_fallback</code>).</li>
+  </ul>
+
+  <h2>2. Five Controlled Experiments (Fictional Accounts)</h2>
+  <table>
+    <thead><tr><th>Experiment</th><th>Inputs</th><th>Expected</th><th>Actual Observed</th><th>Rounds</th><th>Fairness / Eff.</th><th>Result</th></tr></thead>
+    <tbody><tr><td>1. Compatible Price Negotiation</td><td>Freelancer quote ₹25,000 (floor ₹19,000, 10p, 10d); Client max ₹23,000 (10p, 10d)</td><td>PROPOSAL_READY inside [₹19,000, ₹23,000] with 10 pages</td><td>PROPOSAL_READY at ₹23,000 (10p, 10d)</td><td>5</td><td>Asymmetric / 20.0</td><td class='pass'>PASS</td></tr><tr><td>2. Flexible Scope Negotiation</td><td>Freelancer ₹25,000 (10p, 10d, ₹1,000/page credit, ₹500 ext); Client max ₹21,000 (min 7p, 14d)</td><td>PROPOSAL_READY via scope/delivery trade-off (price &lt;= ₹21,000, pages &lt; 10)</td><td>PROPOSAL_READY at ₹19,846 (7p, 14d)</td><td>3</td><td>High balance / 60.0</td><td class='pass'>PASS</td></tr><tr><td>3. Incompatible Budget &amp; Walk-Away</td><td>Freelancer floor ₹22,000 (10p); Client max ₹15,000 (10p, walk_away on HITL prompt)</td><td>WAITING_FOR_CLIENT -&gt; walk_away -&gt; NO_DEAL (no limit violation)</td><td>WAITING_FOR_CLIENT -&gt; NO_DEAL (Client chose to walk away rather than exceed authorized limits.)</td><td>0</td><td>N/A (No Deal) / N/A</td><td class='pass'>PASS</td></tr><tr><td>4. Human Intervention &amp; Resume</td><td>Client ₹18,500 vs Freelancer floor ₹19,500 -&gt; Client authorizes increase to ₹21,500</td><td>WAITING_FOR_CLIENT -&gt; increase_budget -&gt; resumes -&gt; PROPOSAL_READY &lt;= ₹21,500</td><td>WAITING_FOR_CLIENT -&gt; PROPOSAL_READY at ₹21,500 (9p)</td><td>5</td><td>Asymmetric / 20.0</td><td class='pass'>PASS</td></tr><tr><td>5. Many-to-Many Matching</td><td>V2 1-to-Many (2 sellers) + QuickMatch 3x3 market (3 buyers x 3 capacity-1 freelancers)</td><td>Unique capacity-safe matches, zero double allocation, recommended V2 proposal</td><td>V2 rec=TN-A2B471559C; 3x3 selected=3 unique sellers=[&#x27;fl-1&#x27;, &#x27;fl-2&#x27;, &#x27;fl-3&#x27;]</td><td>6</td><td>Capacity-safe / 3/3 matched</td><td class='pass'>PASS</td></tr></tbody>
+  </table>
+
+  <h2>3. Controlled Strategy Comparison (Identical Owner Limits, Varying Opponent Behavior)</h2>
+  <p>Code responsible: <code>_rule_decision()</code> in <code>app/negotiation_engine.py</code> computes <code>opp_concession</code> across the opponent's last two turns and classifies <code>opp_stance</code> into <code>cooperative</code> (&ge; ₹1,500 drop), <code>moderate</code>, or <code>firm</code> (&le; ₹450 drop), dynamically adjusting concession rate (<code>+0.15</code> vs <code>-0.15</code>), strategy label, and package trade-offs (scope/delivery vs pure cash).</p>
+  <h3>3A. Identical Round-2 Decision Probe (Client cap ₹24,000, prev offer ₹18,000)</h3>
+  <table>
+    <thead><tr><th>Opponent Stance</th><th>Action</th><th>Client Offer</th><th>Proposed Terms</th><th>Strategy Selected</th><th>Decision Summary</th></tr></thead>
+    <tbody><tr><td><strong>cooperative</strong> (drop ₹2,200)</td><td>accept</td><td>₹23,800 (+₹5,800)</td><td>10p · 10d</td><td><code>multi_issue_negotiation</code></td><td>Accepted freelancer package within authorized budget and delivery limits.</td></tr><tr><td><strong>moderate</strong> (drop ₹1,000)</td><td>counter_offer</td><td>₹20,280 (+₹2,280)</td><td>10p · 14d</td><td><code>conditional_offer</code></td><td>Proposed conditional delivery flexibility in exchange for lower fee.</td></tr><tr><td><strong>firm</strong> (drop ₹200)</td><td>counter_offer</td><td>₹19,380 (+₹1,380)</td><td>10p · 14d</td><td><code>conditional_offer</code></td><td>Proposed conditional delivery flexibility in exchange for lower fee.</td></tr></tbody>
+  </table>
+  <h3>3B. Full Multi-Round Sessions (Identical Client Brief &amp; Freelancer Quote ₹26,000 / Floor ₹18,000)</h3>
+  <table>
+    <thead><tr><th>Opponent Strategy</th><th>Outcome</th><th>Final Proposal</th><th>Client Offers</th><th>Freelancer Asks</th><th>Client Strategies</th></tr></thead>
+    <tbody><tr><td><strong>cooperative</strong></td><td>PROPOSAL_READY (3r)</td><td>₹23872 (10p)</td><td>[18720, 20726, 23872]</td><td>[24710, 23872]</td><td>[&#x27;progressive_concession&#x27;, &#x27;conditional_offer&#x27;, &#x27;multi_issue_negotiation&#x27;]</td></tr><tr><td><strong>balanced</strong></td><td>PROPOSAL_READY (4r)</td><td>₹23887 (10p)</td><td>[18720, 20726, 21970, 23887]</td><td>[25020, 24172, 23887]</td><td>[&#x27;progressive_concession&#x27;, &#x27;conditional_offer&#x27;, &#x27;conditional_offer&#x27;, &#x27;multi_issue_negotiation&#x27;]</td></tr><tr><td><strong>firm</strong></td><td>PROPOSAL_READY (5r)</td><td>₹23896 (10p)</td><td>[18720, 20726, 21970, 22782, 23896]</td><td>[25330, 24547, 24254, 23896]</td><td>[&#x27;progressive_concession&#x27;, &#x27;conditional_offer&#x27;, &#x27;conditional_offer&#x27;, &#x27;conditional_offer&#x27;, &#x27;multi_issue_negotiation&#x27;]</td></tr></tbody>
+  </table>
+
+  <h2>4. Guardrail Verification (Isolated Attack Inputs)</h2>
+  <table>
+    <thead><tr><th>Guardrail Check</th><th>Observed Rejection Result</th><th>Status</th></tr></thead>
+    <tbody><tr><td>Budget Violation (₹30,000 &gt; ₹21,000 cap)</td><td>BUDGET_EXCEEDED: Offer exceeds client&#x27;s authorized maximum budget.</td><td class='pass'>PASS (Rejected)</td></tr><tr><td>Freelancer Minimum Violation (₹15,000 &lt; ₹19,000 floor)</td><td>FLOOR_OR_QUOTE_VIOLATION: Offer outside freelancer&#x27;s authorized [floor, quote] range.</td><td class='pass'>PASS (Rejected)</td></tr><tr><td>Mandatory Requirement Violation (deadline/revs/mandatory deliverable)</td><td>Decision blocked: DEADLINE_VIOLATION: Delivery exceeds client&#x27;s maximum deadline.; REVISIONS_VIOLATION: Revisions below client&#x27;s minimum requirement.; MANDATORY_REQUIREMENT_VIOLATION: Cannot drop client&#x27;s mandatory deliverable. | Incompatible package gate: 0 feasible</td><td class='pass'>PASS (Rejected)</td></tr><tr><td>Confidential Limit Disclosure (&#x27;my budget is 21000&#x27;)</td><td>CONFIDENTIAL_LEAK: Message risked exposing client&#x27;s private budget.</td><td class='pass'>PASS (Rejected)</td></tr><tr><td>Unauthorized Human Approval (intruder &amp; wrong party)</td><td>Intruder HTTP 403; Freelancer HTTP 403</td><td class='pass'>PASS (Rejected)</td></tr></tbody>
+  </table>
+
+  <h2>5. Live Gemini Provider Verification (Honest Measurement)</h2>
+  <div class="meta">
+    <strong>API Key Configured:</strong> True &nbsp;|&nbsp;
+    <strong>Primary Model:</strong> <code>gemini-3.6-flash</code> &nbsp;|&nbsp;
+    <strong>Fallbacks:</strong> <code>gemini-3.5-flash-lite</code><br>
+    <strong>Direct Ping Status:</strong> 200 OK (gemini:gemini-3.5-flash-lite): {
+  &quot;ok&quot;: true
+} (Latency: 4654.5 ms)<br>
+    <strong>Live V2 Session:</strong> PROPOSAL_READY (Elapsed: 11411.8 ms) &nbsp;|&nbsp;
+    <strong>Gemini Decisions:</strong> 1 &nbsp;|&nbsp;
+    <strong>Rule Fallback Turns:</strong> 4
+    
+  </div>
+  <table>
+    <thead><tr><th>Round</th><th>Role</th><th>Action</th><th>Offer</th><th>Execution Mode</th><th>Model / Source</th></tr></thead>
+    <tbody><tr><td>R1</td><td>client</td><td>offer</td><td>₹18,000</td><td><code>rule_fallback</code></td><td>rules (fallback: ProviderError)</td></tr><tr><td>R1</td><td>freelancer</td><td>counter_offer</td><td>₹23,670</td><td><code>rule_fallback</code></td><td>rules (fallback: ValueError)</td></tr><tr><td>R2</td><td>client</td><td>counter_offer</td><td>₹19,925</td><td><code>rule_fallback</code></td><td>rules (fallback: ValueError)</td></tr><tr><td>R2</td><td>freelancer</td><td>counter_offer</td><td>₹21,500</td><td><code>gemini_fallback</code></td><td>gemini:gemini-3.5-flash-lite</td></tr><tr><td>R3</td><td>client</td><td>accept</td><td>₹21,500</td><td><code>rule_fallback</code></td><td>rules (fallback: ProviderError)</td></tr></tbody>
+  </table>
+
+  <h2>6. Evidence Artifacts vs Database Consistency Audit</h2>
+  <table>
+    <thead><tr><th>Neg ID</th><th>DB / Artifact Turns</th><th>DB Activities</th><th>Turns Match DB</th><th>All 8 Artifacts</th><th>Secrets Redacted</th><th>Result</th></tr></thead>
+    <tbody><tr><td><code>TN-E02900BBF7</code></td><td>10 / 10</td><td>24</td><td>True</td><td>True</td><td>True</td><td class='pass'>PASS</td></tr><tr><td><code>TN-04C5CE0246</code></td><td>6 / 6</td><td>16</td><td>True</td><td>True</td><td>True</td><td class='pass'>PASS</td></tr><tr><td><code>TN-5649B98101</code></td><td>0 / 0</td><td>3</td><td>True</td><td>True</td><td>True</td><td class='pass'>PASS</td></tr><tr><td><code>TN-308B1E3B5E</code></td><td>10 / 10</td><td>26</td><td>True</td><td>True</td><td>True</td><td class='pass'>PASS</td></tr><tr><td><code>TN-A2B471559C</code></td><td>9 / 9</td><td>22</td><td>True</td><td>True</td><td>True</td><td class='pass'>PASS</td></tr></tbody>
+  </table>
+
+  <h2>7. Known Limitations</h2>
+  <ul>
+    <li>When the configured Gemini API key hits <code>429 RESOURCE_EXHAUSTED</code> quota limits, <code>FallbackClient</code> switches to backup models and then falls back to deterministic <code>_rule_decision</code>, accurately labeling those turns as <code>rule_fallback</code> rather than Gemini.</li>
+    <li>V2 marketplace sessions persist to SQLite (surviving server restarts), whereas legacy <code>/api/rooms</code> live rooms remain in-memory.</li>
+    <li>Automated verification used FastAPI <code>TestClient</code> with <code>LLM_PROVIDER=mock</code> for deterministic runs and a separate live Gemini probe; live browser Web Speech API mic permission must be granted interactively in Chrome/Edge.</li>
+  </ul>
+</body>
+</html>

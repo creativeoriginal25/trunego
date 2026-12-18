@@ -450,3 +450,18 @@ html.light .rag-card { background: #f8f9fc; }
 html.light .sim-decision-box,
 html.light .sim-graph-wrap,
 html.light .sim-act-item { background: #f8f9fc; }
+
+.v2-hero { padding: 28px; }
+.nl-hero-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px;
+}
+.nl-hero-box textarea {
+  width: 100%;
+  resize: vertical;
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+html.light .nl-hero-box { background: #f8f9fc; }
