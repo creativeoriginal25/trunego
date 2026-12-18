@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app import artifacts
 from app.llm import resolve_provider
 from quickmatch.engine import (
     DEFAULT,
@@ -22,6 +23,16 @@ from quickmatch.engine import (
     extract_requirements,
     parse_goal,
     run_market,
+)
+from quickmatch.freelance import (
+    CATEGORIES as FL_CATEGORIES,
+    DEFAULT_FREELANCE_PROMPT,
+    DEFAULT_FREELANCERS,
+    ClientRequest,
+    FreelanceExtracted,
+    FreelancerListing,
+    extract_freelance_requirements,
+    run_freelance_market,
 )
 
 router = APIRouter(tags=["QuickMatch"])
@@ -95,6 +106,108 @@ def quickmatch_voice(body: VoiceIn):
         return {"ok": True, "text": (resp.text or "").strip()}
     except Exception as e:
         raise HTTPException(502, f"Voice transcription failed: {e}") from None
+
+
+# ------------------------------------ Freelancer-First QuickMatch API ---
+class FreelancerCustomIn(BaseModel):
+    id: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=80)
+    category: str = "web-dev"
+    listed_price: int = Field(ge=1000, le=5_000_000)
+    min_price: int = Field(ge=500, le=5_000_000)
+    min_delivery_days: int = Field(default=3, ge=1, le=365)
+    standard_days: int = Field(default=10, ge=1, le=365)
+    max_revisions: int = Field(default=3, ge=0, le=20)
+    capacity: int = Field(default=1, ge=1, le=10)
+    included_deliverables: list[str] = Field(default_factory=lambda: ["Core App", "Responsive UI", "Deployment"])
+    optional_deliverables: dict[str, int] = Field(default_factory=lambda: {"Analytics": 2500})
+    support_days: int = Field(default=14, ge=0, le=365)
+
+
+class FreelanceRunIn(BaseModel):
+    goal: str = Field(min_length=5, max_length=500)
+    mode: Literal["market", "single"] = "market"
+    live: bool = False
+    use_llm_extract: bool = False
+    override: Optional[FreelanceExtracted] = None
+    freelancers: Optional[list[FreelancerCustomIn]] = None
+
+
+@router.get("/api/quickmatch/freelance/settings")
+def freelance_settings():
+    return {
+        "example": DEFAULT_FREELANCE_PROMPT,
+        "categories": [{"key": k, "label": v} for k, v in FL_CATEGORIES.items()],
+        "provider": resolve_provider(),
+        "freelancers": [
+            {
+                "id": f.id, "name": f.name, "category": f.category,
+                "listed_price": f.listed_price, "standard_days": f.standard_days,
+                "max_revisions": f.max_revisions, "capacity": f.capacity,
+                "included_deliverables": list(f.included_deliverables),
+                "optional_deliverables": dict(f.optional_deliverables),
+                "support_days": f.support_days, "skills": list(f.skills),
+            }
+            for f in DEFAULT_FREELANCERS
+        ],
+    }
+
+
+@router.post("/api/quickmatch/freelance/extract")
+def freelance_extract(body: ExtractIn):
+    try:
+        return {"ok": True, "requirements": extract_freelance_requirements(body.goal, use_llm=body.use_llm)}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/api/quickmatch/freelance/run")
+def freelance_run(body: FreelanceRunIn):
+    active_provider = resolve_provider()
+    if body.live and active_provider == "mock":
+        raise HTTPException(409, "No live provider is configured.")
+    try:
+        if body.override is not None:
+            ext = body.override.model_dump()
+            ext["extraction_method"] = "edited"
+        else:
+            ext = extract_freelance_requirements(body.goal, use_llm=body.use_llm_extract)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+    client_req = ClientRequest(
+        id="cl-you",
+        name="You (Client)",
+        category=ext["service_category"],
+        max_budget=ext["maximum_budget"],
+        max_delivery_days=ext["maximum_delivery_days"],
+        min_revisions=ext["minimum_revisions"],
+        min_support_days=ext["minimum_support_days"],
+        mandatory_deliverables=tuple(ext["mandatory_deliverables"]),
+        optional_deliverables=tuple(ext["optional_deliverables"]),
+        objective=ext["objective"],
+        original_instruction=body.goal,
+    )
+    fl_list = None
+    if body.freelancers:
+        fl_list = [
+            FreelancerListing(
+                id=f.id, name=f.name, category=f.category,
+                listed_price=f.listed_price, min_price=f.min_price,
+                min_delivery_days=f.min_delivery_days, standard_days=f.standard_days,
+                max_revisions=f.max_revisions, capacity=f.capacity,
+                included_deliverables=tuple(f.included_deliverables),
+                optional_deliverables=f.optional_deliverables,
+                support_days=f.support_days,
+            )
+            for f in body.freelancers
+        ]
+
+    chosen = active_provider if body.live else "mock"
+    result = run_freelance_market(client_req, mode=body.mode, freelancers=fl_list, provider=chosen)
+    art, events, checks = artifacts.build_freelance_artifacts(ext, body.goal, result)
+    artifacts.save_run_artifacts(result["run_id"], "quickmatch_freelance", art, events, checks)
+    return {**result, "neg_id": result["run_id"], "artifacts": art}
 
 
 @router.post("/api/quickmatch/run")

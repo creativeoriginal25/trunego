@@ -1,0 +1,1105 @@
+{
+  "report": {
+    "project": "Responsive website for a local café",
+    "unit": "pages",
+    "requested_provider": "rules",
+    "pairs": [
+      {
+        "client": 1,
+        "freelancer": 1,
+        "listed": 25000,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹18,954 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 18954
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹24,300 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 24300
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,284 for 7 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Trade optional scope or extra time for a lower fee.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 17284
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,300 for 7 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reprice the revised workload.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 20300
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹18,423 for 7 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 18423
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹19,900 for 7 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 19900
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹19,561 for 7 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 19561
+            }
+          },
+          {
+            "round": 4,
+            "agent": "freelancer",
+            "action": "accept",
+            "source": "rules",
+            "text": "I accept ₹19,561 for 7 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "The client offer meets the current ask and work limits.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 19561
+            }
+          }
+        ],
+        "initial": {
+          "units": 10,
+          "days": 10,
+          "price": 25000,
+          "revisions": 2,
+          "support": 14
+        },
+        "listed_fits": false,
+        "outcome": "proposal",
+        "rounds": 4,
+        "checks": 8,
+        "fairness": "Uneven",
+        "proposal": {
+          "units": 7,
+          "days": 14,
+          "revisions": 2,
+          "support": 14,
+          "price": 19561
+        },
+        "reason": "Both agents accepted the same package. Both owners’ hard checks passed.",
+        "change": {
+          "units": 3,
+          "extra_days": 4,
+          "quote_difference": 5439
+        },
+        "selected": true,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 1,
+        "freelancer": 2,
+        "listed": 27000,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹19,968 for 10 pages in 14 days, with 3 revisions and 14 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 3,
+              "support": 14,
+              "price": 19968
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹25,600 for 10 pages in 14 days, with 3 revisions and 14 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 3,
+              "support": 14,
+              "price": 25600
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹19,205 for 7 pages in 14 days, with 3 revisions and 14 days of support.",
+            "rationale": "Trade optional scope or extra time for a lower fee.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 3,
+              "support": 14,
+              "price": 19205
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,000 for 7 pages in 14 days, with 3 revisions and 14 days of support.",
+            "rationale": "Reprice the revised workload.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 3,
+              "support": 14,
+              "price": 23000
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,470 for 7 pages in 14 days, with 3 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 3,
+              "support": 14,
+              "price": 20470
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,000 for 7 pages in 14 days, with 3 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 3,
+              "support": 14,
+              "price": 23000
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,700 for 7 pages in 14 days, with 3 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 7,
+              "days": 14,
+              "revisions": 3,
+              "support": 14,
+              "price": 20700
+            }
+          },
+          {
+            "round": 4,
+            "agent": "validator",
+            "action": "walk away",
+            "source": "rules",
+            "text": "No mutually acceptable fee for the permitted scope and timing."
+          }
+        ],
+        "initial": {
+          "units": 11,
+          "days": 8,
+          "price": 27000,
+          "revisions": 3,
+          "support": 14
+        },
+        "listed_fits": false,
+        "outcome": "walk-away",
+        "rounds": 4,
+        "checks": 7,
+        "fairness": "N/A",
+        "proposal": null,
+        "reason": "No mutually acceptable fee for the permitted scope and timing.",
+        "selected": false,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 1,
+        "freelancer": 3,
+        "listed": 20500,
+        "transcript": [
+          {
+            "round": 0,
+            "agent": "validator",
+            "action": "stop",
+            "source": "rules",
+            "text": "No compatible revisions terms."
+          }
+        ],
+        "initial": {
+          "units": 8,
+          "days": 12,
+          "price": 20500,
+          "revisions": 1,
+          "support": 7
+        },
+        "listed_fits": false,
+        "outcome": "walk-away",
+        "rounds": 0,
+        "checks": 0,
+        "fairness": "N/A",
+        "proposal": null,
+        "reason": "No compatible revisions terms.",
+        "selected": false,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 2,
+        "freelancer": 1,
+        "listed": 25000,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹19,500 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 19500
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹25,000 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 25000
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,875 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 20875
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹24,333 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 24333
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹22,250 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 22250
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,667 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 23667
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,625 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 23625
+            }
+          },
+          {
+            "round": 4,
+            "agent": "freelancer",
+            "action": "accept",
+            "source": "rules",
+            "text": "I accept ₹23,625 for 10 pages in 10 days, with 2 revisions and 14 days of support.",
+            "rationale": "The client offer meets the current ask and work limits.",
+            "terms": {
+              "units": 10,
+              "days": 10,
+              "revisions": 2,
+              "support": 14,
+              "price": 23625
+            }
+          }
+        ],
+        "initial": {
+          "units": 10,
+          "days": 10,
+          "price": 25000,
+          "revisions": 2,
+          "support": 14
+        },
+        "listed_fits": true,
+        "outcome": "proposal",
+        "rounds": 4,
+        "checks": 8,
+        "fairness": "Moderate",
+        "proposal": {
+          "units": 10,
+          "days": 10,
+          "revisions": 2,
+          "support": 14,
+          "price": 23625
+        },
+        "reason": "Both agents accepted the same package. Both owners’ hard checks passed.",
+        "change": {
+          "units": 0,
+          "extra_days": 0,
+          "quote_difference": 1375
+        },
+        "selected": false,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 2,
+        "freelancer": 2,
+        "listed": 27000,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹19,968 for 10 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 10,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 19968
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹25,600 for 10 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 10,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 25600
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,624 for 9 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "Trade optional scope or extra time for a lower fee.",
+            "terms": {
+              "units": 9,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 20624
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹24,133 for 9 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "Reprice the revised workload.",
+            "terms": {
+              "units": 9,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 24133
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹21,983 for 9 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 9,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 21983
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,567 for 9 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 9,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 23567
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,341 for 9 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 9,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 23341
+            }
+          },
+          {
+            "round": 4,
+            "agent": "freelancer",
+            "action": "accept",
+            "source": "rules",
+            "text": "I accept ₹23,341 for 9 pages in 11 days, with 3 revisions and 14 days of support.",
+            "rationale": "The client offer meets the current ask and work limits.",
+            "terms": {
+              "units": 9,
+              "days": 11,
+              "revisions": 3,
+              "support": 14,
+              "price": 23341
+            }
+          }
+        ],
+        "initial": {
+          "units": 11,
+          "days": 8,
+          "price": 27000,
+          "revisions": 3,
+          "support": 14
+        },
+        "listed_fits": false,
+        "outcome": "proposal",
+        "rounds": 4,
+        "checks": 8,
+        "fairness": "Uneven",
+        "proposal": {
+          "units": 9,
+          "days": 11,
+          "revisions": 3,
+          "support": 14,
+          "price": 23341
+        },
+        "reason": "Both agents accepted the same package. Both owners’ hard checks passed.",
+        "change": {
+          "units": 2,
+          "extra_days": 3,
+          "quote_difference": 3659
+        },
+        "selected": true,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 2,
+        "freelancer": 3,
+        "listed": 20500,
+        "transcript": [
+          {
+            "round": 0,
+            "agent": "validator",
+            "action": "stop",
+            "source": "rules",
+            "text": "No compatible delivery / scope / revisions terms."
+          }
+        ],
+        "initial": {
+          "units": 8,
+          "days": 12,
+          "price": 20500,
+          "revisions": 1,
+          "support": 7
+        },
+        "listed_fits": false,
+        "outcome": "walk-away",
+        "rounds": 0,
+        "checks": 0,
+        "fairness": "N/A",
+        "proposal": null,
+        "reason": "No compatible delivery / scope / revisions terms.",
+        "selected": false,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 3,
+        "freelancer": 1,
+        "listed": 25000,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹17,082 for 8 pages in 15 days, with 2 revisions and 14 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 8,
+              "days": 15,
+              "revisions": 2,
+              "support": 14,
+              "price": 17082
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹21,900 for 8 pages in 15 days, with 2 revisions and 14 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 8,
+              "days": 15,
+              "revisions": 2,
+              "support": 14,
+              "price": 21900
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹16,282 for 6 pages in 15 days, with 2 revisions and 14 days of support.",
+            "rationale": "Trade optional scope or extra time for a lower fee.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 2,
+              "support": 14,
+              "price": 16282
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹19,500 for 6 pages in 15 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reprice the revised workload.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 2,
+              "support": 14,
+              "price": 19500
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,355 for 6 pages in 15 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 2,
+              "support": 14,
+              "price": 17355
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹19,500 for 6 pages in 15 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 2,
+              "support": 14,
+              "price": 19500
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,550 for 6 pages in 15 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 2,
+              "support": 14,
+              "price": 17550
+            }
+          },
+          {
+            "round": 4,
+            "agent": "validator",
+            "action": "walk away",
+            "source": "rules",
+            "text": "No mutually acceptable fee for the permitted scope and timing."
+          }
+        ],
+        "initial": {
+          "units": 10,
+          "days": 10,
+          "price": 25000,
+          "revisions": 2,
+          "support": 14
+        },
+        "listed_fits": false,
+        "outcome": "walk-away",
+        "rounds": 4,
+        "checks": 7,
+        "fairness": "N/A",
+        "proposal": null,
+        "reason": "No mutually acceptable fee for the permitted scope and timing.",
+        "selected": false,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 3,
+        "freelancer": 2,
+        "listed": 27000,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹17,850 for 8 pages in 15 days, with 3 revisions and 14 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 8,
+              "days": 15,
+              "revisions": 3,
+              "support": 14,
+              "price": 17850
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,800 for 8 pages in 15 days, with 3 revisions and 14 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 8,
+              "days": 15,
+              "revisions": 3,
+              "support": 14,
+              "price": 23800
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,250 for 7 pages in 15 days, with 3 revisions and 14 days of support.",
+            "rationale": "Trade optional scope or extra time for a lower fee.",
+            "terms": {
+              "units": 7,
+              "days": 15,
+              "revisions": 3,
+              "support": 14,
+              "price": 17250
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,000 for 7 pages in 15 days, with 3 revisions and 14 days of support.",
+            "rationale": "Reprice the revised workload.",
+            "terms": {
+              "units": 7,
+              "days": 15,
+              "revisions": 3,
+              "support": 14,
+              "price": 23000
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,250 for 7 pages in 15 days, with 3 revisions and 14 days of support.",
+            "rationale": "Hold the last offer while waiting for a lower ask.",
+            "terms": {
+              "units": 7,
+              "days": 15,
+              "revisions": 3,
+              "support": 14,
+              "price": 17250
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,000 for 7 pages in 15 days, with 3 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 7,
+              "days": 15,
+              "revisions": 3,
+              "support": 14,
+              "price": 23000
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,250 for 7 pages in 15 days, with 3 revisions and 14 days of support.",
+            "rationale": "Hold the last offer while waiting for a lower ask.",
+            "terms": {
+              "units": 7,
+              "days": 15,
+              "revisions": 3,
+              "support": 14,
+              "price": 17250
+            }
+          },
+          {
+            "round": 4,
+            "agent": "validator",
+            "action": "walk away",
+            "source": "rules",
+            "text": "No mutually acceptable fee for the permitted scope and timing."
+          }
+        ],
+        "initial": {
+          "units": 11,
+          "days": 8,
+          "price": 27000,
+          "revisions": 3,
+          "support": 14
+        },
+        "listed_fits": false,
+        "outcome": "walk-away",
+        "rounds": 4,
+        "checks": 7,
+        "fairness": "N/A",
+        "proposal": null,
+        "reason": "No mutually acceptable fee for the permitted scope and timing.",
+        "selected": false,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      },
+      {
+        "client": 3,
+        "freelancer": 3,
+        "listed": 20500,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹15,717 for 8 pages in 15 days, with 1 revisions and 7 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 8,
+              "days": 15,
+              "revisions": 1,
+              "support": 7,
+              "price": 15717
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,150 for 8 pages in 15 days, with 1 revisions and 7 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 8,
+              "days": 15,
+              "revisions": 1,
+              "support": 7,
+              "price": 20150
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹15,405 for 6 pages in 15 days, with 1 revisions and 7 days of support.",
+            "rationale": "Trade optional scope or extra time for a lower fee.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 1,
+              "support": 7,
+              "price": 15405
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,903 for 6 pages in 15 days, with 1 revisions and 7 days of support.",
+            "rationale": "Reprice the revised workload.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 1,
+              "support": 7,
+              "price": 17903
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹16,420 for 6 pages in 15 days, with 1 revisions and 7 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 1,
+              "support": 7,
+              "price": 16420
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹17,357 for 6 pages in 15 days, with 1 revisions and 7 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 1,
+              "support": 7,
+              "price": 17357
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "accept",
+            "source": "rules",
+            "text": "I accept ₹17,357 for 6 pages in 15 days, with 1 revisions and 7 days of support.",
+            "rationale": "The counteroffer now fits the selected package.",
+            "terms": {
+              "units": 6,
+              "days": 15,
+              "revisions": 1,
+              "support": 7,
+              "price": 17357
+            }
+          }
+        ],
+        "initial": {
+          "units": 8,
+          "days": 12,
+          "price": 20500,
+          "revisions": 1,
+          "support": 7
+        },
+        "listed_fits": false,
+        "outcome": "proposal",
+        "rounds": 4,
+        "checks": 7,
+        "fairness": "Balanced",
+        "proposal": {
+          "units": 6,
+          "days": 15,
+          "revisions": 1,
+          "support": 7,
+          "price": 17357
+        },
+        "reason": "Both agents accepted the same package. Both owners’ hard checks passed.",
+        "change": {
+          "units": 2,
+          "extra_days": 3,
+          "quote_difference": 3143
+        },
+        "selected": true,
+        "lowest_quote": 20500,
+        "lowest_fits": false
+      }
+    ],
+    "priorities": [
+      "scope",
+      "scope",
+      "scope"
+    ],
+    "matched": 3,
+    "client_count": 3,
+    "seller_count": 3,
+    "total": 60259,
+    "rounds": 28,
+    "checks": 52,
+    "allocation": "Maximise matches, minimise relative priority loss, then total INR, then rounds. One job per freelancer per run.",
+    "fairness_method": "Monetary surplus above the package minimum only. Twice the smaller share gives the balance. Balanced >=70%, moderate >=35%, otherwise uneven. Equal boundary means no surplus.",
+    "status": "Proposed terms only. No signature, booking or payment.",
+    "id": "b77d4f1ed383d699a917",
+    "created": "2026-12-18T16:55:41.615907+00:00",
+    "origin": "Editable simulation. All parties are fictional.",
+    "elapsed_ms": 3.13,
+    "engine": "TruNego freelance 1.0",
+    "service": null
+  },
+  "sha256": "ad80a674c1cac6190354c0d251edea25be041744bc6f0d95f59878603854f877"
+}

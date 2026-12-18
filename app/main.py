@@ -61,7 +61,7 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import agreement as agreement_doc
-from . import config, documents, graph, marketplace, quickmatch_router, rooms, store
+from . import artifacts, config, documents, freelance_router, graph, marketplace, quickmatch_router, rooms, store
 from .llm import resolve_provider
 from .personas import PERSONAS
 from .schemas import MAX_TERMS, HumanMove, NegotiationConfig, PersonaKey, SideBrief
@@ -72,6 +72,8 @@ app = FastAPI(title="TruNego: Multi-Agent Negotiation", version="0.2.0",
               description="AI agents negotiate for both sides of a deal, with code guardrails and a fairness report.")
 app.include_router(marketplace.router)
 app.include_router(quickmatch_router.router)
+app.include_router(artifacts.router)
+app.include_router(freelance_router.router)
 
 
 def _page(request: Request, name: str, status: int = 200) -> HTMLResponse:

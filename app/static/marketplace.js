@@ -53,16 +53,36 @@ function notify(msg) {
   STATE.notifTimer = setTimeout(() => el.classList.add("hidden"), 4500);
 }
 
-function syncRoboticArena(turns, outcome) {
-  const frame = $("mktArena");
-  const win = frame?.contentWindow;
-  if (!win || typeof win.paintTurns !== "function") return false;
-  if (win.document?.body) win.document.body.classList.remove("intro");
-  win.paintTurns([...turns], outcome || null, {
-    buyer: "Client AI Agent",
-    seller: "Freelancer AI Agent",
-  });
-  return true;
+$("closeArtifactsDlg").onclick = () => $("artifactsDialog").close();
+
+async function openArtifactsModal(negId) {
+  try {
+    const data = await api(`/api/artifacts/${encodeURIComponent(negId)}`);
+    $("artifactsExportRow").innerHTML = `
+      <a class="pill primary" href="/api/artifacts/${encodeURIComponent(negId)}/report.pdf" target="_blank">Download Negotiation Report PDF</a>
+      <a class="pill" href="/api/artifacts/${encodeURIComponent(negId)}/export.json" target="_blank">Export Negotiation JSON</a>
+      <a class="pill" href="/api/artifacts/${encodeURIComponent(negId)}/matrix.csv" target="_blank">Matching Matrix CSV</a>
+    `;
+    const sections = [
+      ["1. Requirement Extraction", data.artifact_1_requirement_extraction],
+      ["2. Agent Configuration", data.artifact_2_agent_configuration],
+      ["3. Complete Transcript", data.artifact_3_transcript],
+      ["4. Decision Timeline", data.artifact_4_decision_timeline],
+      ["5. Guardrail Validation", data.artifact_5_guardrail_validation],
+      ["6. Fairness & Efficiency", data.artifact_6_fairness_and_efficiency],
+      ["7. Matching Report", data.artifact_7_matching_report],
+      ["8. Electronic Agreement", data.artifact_8_electronic_agreement],
+    ];
+    $("artifactsBody").innerHTML = sections.map(([title, obj]) => `
+      <details open style="margin-bottom:10px; border:1px solid var(--border); border-radius:10px; padding:10px;">
+        <summary style="cursor:pointer; font-weight:700;">${esc(title)}</summary>
+        <pre style="white-space:pre-wrap; margin:8px 0 0; font-size:12px;">${esc(JSON.stringify(obj, null, 2))}</pre>
+      </details>
+    `).join("");
+    $("artifactsDialog").showModal();
+  } catch (e) {
+    alert(e.message);
+  }
 }
 
 function showView(name) {
@@ -300,9 +320,13 @@ function renderProject(p) {
         <h2 style="margin:0;">${esc(p.title)}</h2>
         <p class="hint" style="margin:4px 0 0;">Client: <strong>${esc(p.client_name)}</strong> · Freelancer: <strong>${esc(p.freelancer_name)}</strong> · Room: <code>${esc(p.room_code)}</code></p>
       </div>
-      <span class="badge">${esc(p.your_role.toUpperCase())}</span>
+      <div class="row">
+        <button type="button" class="pill" id="viewProjArtifacts">View Artifacts</button>
+        <span class="badge">${esc(p.your_role.toUpperCase())}</span>
+      </div>
     </div>
   `;
+  $("viewProjArtifacts").onclick = () => openArtifactsModal(`TW-PROJ-${p.id}`);
 
   $("inviteLine").innerHTML = p.your_role === "client"
     ? `Share this link with the freelancer to join &amp; negotiate: <code>${esc(inviteUrl)}</code>`
@@ -567,6 +591,9 @@ function startRoomPoll(p) {
       const maxR = v.max_rounds || 6;
       const curR = turns.length ? turns[turns.length - 1].round : 0;
       $("roundProgress").textContent = `Round ${curR} / ${maxR}`;
+      if ($("agentStatusBadge")) {
+        $("agentStatusBadge").textContent = v.busy ? "Negotiating..." : (v.status === "finished" ? "Completed" : "Waiting");
+      }
       $("strategyNote").textContent = v.busy
         ? "Agents are evaluating opponent offers and owner constraints..."
         : turns.length
@@ -576,22 +603,6 @@ function startRoomPoll(p) {
       renderChat(events);
       $("humanMoveBox").classList.toggle("hidden", !v.your_turn);
 
-      const outcome = repEv?.report?.outcome || null;
-      const frame = $("mktArena");
-      if (frame?.contentWindow && outcome && !finishing) {
-        finishing = true;
-        stopPolling();
-        let done = false;
-        const finishOnce = () => { if (!done) { done = true; finalizeSync(); } };
-        frame.contentWindow.liveHook = (what) => {
-          if (what === "settled" || what === "closed") setTimeout(finishOnce, 600);
-        };
-        const painted = syncRoboticArena(turns, outcome);
-        setTimeout(finishOnce, painted ? 4200 : 400);
-        return;
-      }
-
-      syncRoboticArena(turns, null);
       if ((v.status === "finished" || v.status === "error") && !finishing) {
         finishing = true;
         stopPolling();
@@ -888,9 +899,43 @@ async function loadFreelancerDashboard() {
     ? myServices.map((s) => `
         <div class="panel">
           <strong>${esc(s.title)}</strong>
-          <p class="hint">${esc(s.category_label)} · ${inr(s.base_price)} · ${s.delivery_days}d</p>
+          <p class="hint">${esc(s.category_label)} · ${inr(s.base_price)} · ${s.delivery_days}d · ${s.revisions} rev · ${s.support_days}d support</p>
+          <div class="row">
+            <button type="button" class="pill" data-enable-ai="${s.id}" data-price="${s.base_price}" data-days="${s.delivery_days}" data-revs="${s.revisions}" data-sup="${s.support_days}">Enable AI Negotiation</button>
+            <button type="button" class="pill danger" data-revoke-ai="${s.id}">Revoke AI</button>
+          </div>
         </div>`).join("")
     : `<p class="hint">No services published yet.</p>`;
+
+  $("myServicesList").querySelectorAll("[data-enable-ai]").forEach((b) => {
+    b.onclick = async () => {
+      const quote = Number(b.dataset.price);
+      const floorStr = prompt(`Enter your confidential minimum fee (INR) for auto-negotiation (listed: ₹${quote}):`, String(Math.round(quote * 0.8)));
+      if (!floorStr) return;
+      try {
+        await api(`/api/freelance/policy/${b.dataset.enableAi}`, {
+          method: "PUT",
+          body: {
+            unit: "pages",
+            policy: {
+              quote, floor: Number(floorStr), units: 10,
+              days: Number(b.dataset.days), revisions: Number(b.dataset.revs), support: Number(b.dataset.sup),
+              credit: 1000, extension: 500,
+            },
+          },
+        });
+        notify("AI Negotiation Policy enabled for this service!");
+      } catch (e) { alert(e.message); }
+    };
+  });
+  $("myServicesList").querySelectorAll("[data-revoke-ai]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(`/api/freelance/policy/${b.dataset.revokeAi}`, { method: "DELETE" });
+        notify("AI Negotiation Policy revoked.");
+      } catch (e) { alert(e.message); }
+    };
+  });
 
   const incoming = projects.filter((p) => p.your_role === "freelancer");
   $("freelancerProjectsList").innerHTML = incoming.length
@@ -955,6 +1000,102 @@ $("heroExplore").onclick = () => $("servicesGrid").scrollIntoView({ behavior: "s
 $("heroPublish").onclick = () => loadFreelancerDashboard();
 $("searchBtn").onclick = loadServices;
 $("searchInput").addEventListener("keydown", (e) => { if (e.key === "Enter") loadServices(); });
+$("ragAskBtn").onclick = async () => {
+  const q = $("ragInput").value.trim();
+  if (!q) return;
+  $("ragAnswer").textContent = "Searching TruWork catalog...";
+  $("ragCards").innerHTML = "";
+  try {
+    const res = await api("/api/marketplace/ask", { body: { question: q } });
+    $("ragAnswer").textContent = res.answer;
+    const sources = res.sources || [];
+    if (sources.length) {
+      $("ragCards").innerHTML = sources.map((s) => `
+        <article class="rag-card">
+          <strong>${esc(s.title)}</strong>
+          <span class="hint">by ${esc(s.freelancer_name)}</span>
+          <div class="hint">${inr(s.base_price)} · ${esc(s.delivery_days)} days · ${esc(s.revisions)} revisions</div>
+          <span class="badge">Source: Service #${esc(s.service_id)}</span>
+          <button type="button" class="pill" data-rag-svc="${esc(s.service_id)}" style="margin-top:4px;">View Service</button>
+        </article>
+      `).join("");
+      $("ragCards").querySelectorAll("[data-rag-svc]").forEach((b) => {
+        b.onclick = () => openServiceDetail(Number(b.dataset.ragSvc));
+      });
+    }
+  } catch (e) {
+    $("ragAnswer").textContent = e.message;
+  }
+};
+$("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("ragAskBtn").click(); });
+
+(function initMarketplaceVoice() {
+  const btn = $("ragMicBtn");
+  const status = $("ragVoiceStatus");
+  if (!btn || !status) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    btn.disabled = true;
+    status.textContent = "Voice input is not supported in this browser. Type your question instead.";
+    return;
+  }
+  let rec = null;
+  let listening = false;
+  const stopListening = () => {
+    if (rec && listening) {
+      try { rec.stop(); } catch { /* ignore */ }
+    }
+  };
+  window.addEventListener("pagehide", stopListening);
+  window.addEventListener("beforeunload", stopListening);
+
+  btn.onclick = () => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    rec = new SR();
+    rec.lang = "en-IN";
+    rec.interimResults = true;
+    rec.continuous = false;
+    const base = $("ragInput").value.trim();
+    let finalText = base ? base + " " : "";
+
+    rec.onstart = () => {
+      listening = true;
+      btn.textContent = "⏹️ Stop";
+      btn.setAttribute("aria-pressed", "true");
+      status.textContent = "Listening… speak your question, then click Stop or edit the text.";
+    };
+    rec.onresult = (ev) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const t = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) finalText += t + " ";
+        else interim += t;
+      }
+      $("ragInput").value = (finalText + interim).trim();
+    };
+    rec.onerror = (ev) => {
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        status.textContent = "Microphone permission denied. You can still type your question.";
+      } else if (ev.error === "no-speech") {
+        status.textContent = "No speech detected. Try again or type your question.";
+      } else {
+        status.textContent = `Voice input error (${ev.error}). You can still type your question.`;
+      }
+    };
+    rec.onend = () => {
+      listening = false;
+      btn.textContent = "🎙️ Voice";
+      btn.setAttribute("aria-pressed", "false");
+      if (!status.textContent.includes("denied") && !status.textContent.includes("No speech") && !status.textContent.includes("error")) {
+        status.textContent = $("ragInput").value.trim() ? "Speech captured. Edit if needed and click Ask Assistant." : "";
+      }
+    };
+    rec.start();
+  };
+})();
 document.querySelector('.nav button[data-view="browse"]').onclick = () => { showView("viewBrowse"); loadServices(); };
 
 (async function init() {

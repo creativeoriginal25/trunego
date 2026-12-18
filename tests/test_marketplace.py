@@ -332,8 +332,8 @@ def test_hard_numerical_constraints_guardrails_and_incompatible_no_deal():
     assert 21500 <= t_stall <= t_concede <= 26000
 
 
-def test_marketplace_embeds_original_robotic_arena():
+def test_marketplace_shows_functional_timeline_and_no_robotic_arena():
     c = TestClient(app)
     html = c.get("/marketplace").text
-    assert "/static/arena.html" in html
+    assert "/static/arena.html" not in html
     assert "Client AI Agent" in html and "Freelancer AI Agent" in html

@@ -1,0 +1,934 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>QuickMatch · TruWork</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f6f7f5;
+      color: #192825;
+      font:
+        15px/1.5 "Segoe UI",
+        Arial,
+        sans-serif;
+    }
+    header {
+      background: #102923;
+      color: white;
+    }
+    nav,
+    main {
+      max-width: 1100px;
+      padding: 0 24px;
+      margin: auto;
+    }
+    nav,
+    .row,
+    .line,
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    nav {
+      min-height: 74px;
+      padding-block: 12px;
+    }
+    nav strong {
+      font-size: 22px;
+      letter-spacing: -1px;
+      margin-right: auto;
+    }
+    nav span {
+      color: #a5e9c9;
+      font-weight: 400;
+    }
+    nav button,
+    nav a {
+      background: transparent;
+      color: white;
+      border-color: #496059;
+    }
+    main {
+      padding-block: 34px 80px;
+    }
+    a,
+    button {
+      cursor: pointer;
+      font: inherit;
+      font-weight: 600;
+      border: 1px solid #c8d3cf;
+      border-radius: 9px;
+      padding: 10px 15px;
+      color: inherit;
+      text-decoration: none;
+      background: white;
+    }
+    button:hover,
+    a:hover {
+      border-color: #40ba8d;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    .primary {
+      background: #096347;
+      color: white;
+      border-color: #096347;
+    }
+    .primary:hover {
+      background: #094a39;
+    }
+    label {
+      display: block;
+      color: #425750;
+      font-size: 13px;
+      font-weight: 600;
+      min-width: 0;
+    }
+    input,
+    select {
+      display: block;
+      font:
+        16px "Segoe UI",
+        Arial;
+      width: 100%;
+      padding: 11px 12px;
+      background: #fcfcfb;
+      color: #162320;
+      border: 1px solid #cdd7d2;
+      border-radius: 8px;
+      margin-top: 5px;
+      min-width: 0;
+    }
+    input:focus,
+    select:focus {
+      outline: 2px solid #33a579;
+    }
+    input[readonly] {
+      background: #eff2f0;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(28px, 4vw, 42px);
+      letter-spacing: -1.6px;
+      line-height: 1.2;
+      margin: 8px 0;
+    }
+    h2 {
+      font-size: 21px;
+      letter-spacing: -0.4px;
+    }
+    h3 {
+      font-size: 17px;
+      margin-bottom: 8px;
+    }
+    p,
+    small {
+      color: #51655e;
+    }
+    small {
+      display: block;
+      font-size: 13px;
+    }
+    .tag {
+      font:
+        700 11px/1.5 ui-monospace,
+        monospace;
+      letter-spacing: 1.2px;
+      color: #126548;
+      text-transform: uppercase;
+    }
+    .box {
+      padding: 24px;
+      border: 1px solid #dce2df;
+      background: white;
+      border-radius: 16px;
+      margin: 18px 0;
+      box-shadow: 0 3px 6px #15372d04;
+    }
+    .grid,
+    .columns {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .grid {
+      margin: 16px 0;
+    }
+    .columns > .box {
+      margin: 0;
+    }
+    .line {
+      justify-content: space-between;
+    }
+    .actions {
+      margin: 18px 0;
+    }
+    details {
+      border-top: 1px solid #e3e9e6;
+      padding: 14px 0;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 650;
+    }
+    details:last-child {
+      padding-bottom: 0;
+    }
+    .note,
+    .warn {
+      background: #e8f6ee;
+      color: #16593e;
+      padding: 13px 16px;
+      border-radius: 9px;
+      margin-top: 14px;
+    }
+    .warn {
+      background: #fff1de;
+      color: #7d400b;
+    }
+    #error {
+      position: sticky;
+      top: 10px;
+      z-index: 2;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    .log {
+      padding: 14px 4px;
+      border-bottom: 1px solid #e2e7e4;
+      overflow-wrap: anywhere;
+    }
+    .log p {
+      color: #21342d;
+      margin: 5px 0;
+    }
+    .log b {
+      color: #0d6b50;
+    }
+    .stat {
+      font-size: 30px;
+      letter-spacing: -1px;
+      font-weight: 650;
+    }
+    #results,
+    .box {
+      overflow-wrap: anywhere;
+    }
+    #results {
+      scroll-margin: 25px;
+    }
+    #setup {
+      scroll-margin: 15px;
+    }
+    #cta {
+      font-size: 17px;
+      padding: 14px 24px;
+    }
+    #buy .box,
+    #sell .box {
+      margin: 12px 0;
+    }
+    #mode {
+      max-width: 360px;
+    }
+    #heading {
+      margin-bottom: 24px;
+    }
+    .marker {
+      background: #d5f4e3;
+      color: #11523f;
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    @media (max-width: 730px) {
+      .columns {
+        grid-template-columns: 1fr;
+      }
+      nav,
+      main {
+        padding-inline: 14px;
+      }
+      .box {
+        padding: 17px;
+      }
+      .grid {
+        gap: 10px;
+      }
+      nav strong {
+        width: 100%;
+      }
+      nav {
+        gap: 7px;
+      }
+      button,
+      a {
+        padding: 9px 10px;
+      }
+      .line > * {
+        max-width: 100%;
+      }
+    }
+    @media print {
+      nav,
+      #setup,
+      #heading,
+      #error,
+      #other,
+      .noprint,
+      button,
+      a {
+        display: none !important;
+      }
+      body {
+        background: white;
+      }
+      main {
+        padding: 0;
+      }
+      .box {
+        box-shadow: none;
+        margin: 8px 0;
+        padding: 12px;
+      }
+      .log {
+        break-inside: avoid;
+      }
+    }
+  </style>
+  <header>
+    <nav>
+      <strong>TruWork <span> / QuickMatch</span></strong
+      ><a id="market" href="/marketplace" hidden>Marketplace ↗</a
+      ><button id="ask" hidden>Ask TruWork</button
+      ><button id="inbox" hidden>Proposals</button
+      ><button id="reset">New brief</button>
+    </nav>
+  </header>
+  <main>
+    <div id="heading">
+      <div class="tag">
+        01 Brief &nbsp; / &nbsp; 02 Negotiate &nbsp; / &nbsp; 03 Review
+      </div>
+      <h1>Find a fee that fits the work.</h1>
+      <p>
+        Keep essential deliverables. Trade optional work or a flexible deadline
+        for a better price.
+      </p>
+    </div>
+    <div id="error" class="warn" role="alert" hidden></div>
+    <section id="other" hidden class="box"></section>
+    <form id="setup">
+      <div class="box">
+        <div class="line">
+          <h2>Project brief</h2>
+          <span id="status" class="marker">Loading…</span>
+        </div>
+        <div class="grid">
+          <label
+            >Workspace<select id="mode">
+              <option value="1">Simulation · 1 client and 1 freelancer</option>
+              <option value="3">
+                Simulation · 3 clients and 3 freelancers
+              </option>
+            </select></label
+          >
+          <label
+            >Decision engine<select id="provider">
+              <option value="rules">Local rules · offline</option>
+              <option value="gemini" disabled>
+                Gemini · needs key and one pair
+              </option>
+            </select></label
+          >
+          <label
+            >Project title<input
+              id="project"
+              minlength="2"
+              maxlength="100"
+              required
+              value="Responsive website for a local café"
+          /></label>
+          <label
+            >Scope unit, e.g. pages, screens or clips<input
+              id="unit"
+              required
+              maxlength="24"
+              value="pages"
+          /></label>
+        </div>
+        <small id="tip"></small>
+      </div>
+      <div class="columns" id="panels">
+        <div id="buy"></div>
+        <div id="sell"></div>
+      </div>
+      <div class="line actions">
+        <small id="info">One click runs up to five rounds per pair.</small
+        ><button class="primary" id="cta">Negotiate for me →</button>
+      </div>
+    </form>
+    <section id="results" tabindex="-1" aria-live="polite"></section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      money = (x) => "₹" + Number(x).toLocaleString("en-IN"),
+      esc = (x) =>
+        String(x).replace(
+          /[&<>"']/g,
+          (c) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[c],
+        );
+    const err = (m) => {
+      $("error").hidden = !m;
+      $("error").textContent = m || "";
+      if (m) $("error").scrollIntoView({ block: "nearest" });
+    };
+    window.onunhandledrejection = (e) => err(e.reason.message);
+    async function api(path, body, method = body ? "POST" : "GET") {
+      const r = await fetch("/api/freelance/" + path, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const v = await r.json();
+      if (!r.ok) throw Error(v.detail || "Request failed");
+      return v;
+    }
+    let catalog, listing, packet;
+    const buyers = [
+      [21000, 10, 7, 14, 2, 7],
+      [25500, 10, 9, 11, 2, 7],
+      [18200, 8, 6, 15, 1, 5],
+    ];
+    const sellers = [
+      [25000, 19500, 10, 10, 2, 14, 1200, 700],
+      [27000, 23000, 11, 8, 3, 14, 900, 500],
+      [20500, 16500, 8, 12, 1, 7, 850, 350],
+    ];
+    const meta = {
+      budget: ["Private budget (₹)", 1, 1e7],
+      units: ["Desired units", 1, 100],
+      minimum: ["Required units", 1, 100],
+      days: ["Latest delivery (days)", 1, 365],
+      revisions: ["Min. revisions", 0, 30],
+      support: ["Min. support (days)", 0, 365],
+      quote: ["Listed fee (₹)", 1, 1e7],
+      floor: ["Private minimum (₹)", 1, 1e7],
+      credit: ["Credit per unit cut (₹)", 0, 1e6],
+      extension: ["3+ extra days credit (₹)", 0, 1e6],
+    };
+    const sellNames = {
+      days: "Delivery (days)",
+      units: "Offered units",
+      revisions: "Included revisions",
+      support: "Support (days)",
+    };
+    const clientKeys = [
+        "budget",
+        "units",
+        "minimum",
+        "days",
+        "revisions",
+        "support",
+      ],
+      sellerKeys = [
+        "quote",
+        "floor",
+        "units",
+        "days",
+        "revisions",
+        "support",
+        "credit",
+        "extension",
+      ];
+    function fields(id, keys, values, locked = []) {
+      return (
+        '<div class="grid">' +
+        keys
+          .map((k, i) => {
+            const [name, min, max] = meta[k];
+            return (
+              "<label>" +
+              esc((id[0] === "s" && sellNames[k]) || name) +
+              '<input type="number" required id="' +
+              id +
+              k +
+              '" min="' +
+              min +
+              '" max="' +
+              max +
+              '" value="' +
+              Number(values[i]) +
+              '" ' +
+              (locked.includes(k) ? "readonly" : "") +
+              "></label>"
+            );
+          })
+          .join("") +
+        "</div>"
+      );
+    }
+    function card(i, client, values, locked = []) {
+      const id = (client ? "b" : "s") + i;
+      return (
+        '<section class="box"><div class="tag">' +
+        (client ? "Client" : "Freelancer") +
+        " " +
+        (i + 1) +
+        "</div><h2>" +
+        (client ? "What must be delivered?" : "What can you offer?") +
+        "</h2>" +
+        fields(id, client ? clientKeys : sellerKeys, values, locked) +
+        (client
+          ? '<label>Primary goal<select id="' +
+            id +
+            'priority"><option value="scope">Keep more units</option><option value="price">Lower initial package price</option><option value="speed">Earlier delivery</option></select></label>'
+          : "<small>Credits reduce the asking price. Extra bargaining is capped at 8% of list, subject to your minimum fee. Any unit above the required quantity can be removed.</small>") +
+        "</section>"
+      );
+    }
+    function read(id, keys) {
+      return Object.fromEntries(keys.map((k) => [k, Number($(id + k).value)]));
+    }
+    function render() {
+      err();
+      $("results").innerHTML = "";
+      $("other").hidden = true;
+      const mode = $("mode").value,
+        n = mode === "3" ? 3 : 1;
+      if (listing) {
+        $("project").value = "Responsive website for a local café";
+        $("unit").value = "pages";
+      }
+      listing = catalog.listings.find((s) => "m" + s.id === mode);
+      const mine = listing?.mine;
+      $("project").readOnly = !!listing;
+      $("unit").readOnly = !!listing && !mine;
+      if (listing) {
+        $("project").value = listing.title;
+        $("unit").value = listing.unit || "pages";
+      }
+      $("provider").value = "rules";
+      $("provider").disabled = !!mine || n === 3;
+      $("provider").options[1].disabled = !catalog.gemini || n === 3;
+      if (catalog.gemini)
+        $("provider").options[1].textContent =
+          "Gemini tactics + local guardrails";
+      $("status").textContent = listing
+        ? "TruWork · " + catalog.role
+        : "Simulation · fictional parties";
+      $("tip").textContent = listing
+        ? "Listing #" +
+          listing.id +
+          " by " +
+          listing.name +
+          " · " +
+          money(listing.quote) +
+          " · " +
+          listing.days +
+          " days · " +
+          listing.revisions +
+          " revisions · " +
+          listing.support +
+          " support days."
+        : "Edit both sides for a test. Only the structured terms control bargaining. The title labels the project.";
+      let b = "",
+        s = "";
+      if (!listing) {
+        for (let i = 0; i < n; i++) {
+          b += card(i, true, buyers[i]);
+          s += card(i, false, sellers[i]);
+        }
+      } else if (mine) {
+        b =
+          '<div class="box"><h2>Delegate this listing</h2><p>Define one measurable unit of work. Approve which discounts your agent can use. It can negotiate up to 8% of the list fee below the adjusted quote, while respecting your minimum.</p><p class="note">' +
+          (listing.enabled
+            ? "Enabled. The values below are fresh defaults. Stored private values stay hidden. Saving replaces the policy."
+            : "Currently disabled.") +
+          "</p>" +
+          (listing.enabled
+            ? '<button type="button" id="disable">Disable proposals</button>'
+            : "") +
+          "</div>";
+        s = card(
+          0,
+          false,
+          [
+            listing.quote,
+            Math.ceil(listing.quote * 0.86),
+            listing.units || 10,
+            listing.days,
+            listing.revisions,
+            listing.support,
+            0,
+            0,
+          ],
+          ["quote", "days", "revisions", "support"],
+        );
+      } else {
+        const q = listing.units || 1;
+        b = card(0, true, [
+          Math.ceil(listing.quote * 0.95),
+          q,
+          q,
+          listing.days,
+          listing.revisions,
+          listing.support,
+        ]);
+        s =
+          '<div class="box"><h2>' +
+          esc(listing.name) +
+          "</h2><p>" +
+          (listing.enabled
+            ? listing.units +
+              " " +
+              esc(listing.unit) +
+              " offered. Adjust optional units or allow extra delivery time to explore trade-offs."
+            : "This freelancer has not enabled QuickMatch. Use the original two-party negotiation in the marketplace.") +
+          '</p><p class="note">A successful proposal appears in both participants’ inboxes. Open Proposals to review it.</p></div>';
+      }
+      $("buy").innerHTML = b;
+      $("sell").innerHTML = s;
+      $("cta").textContent = mine ? "Enable this policy" : "Negotiate for me →";
+      $("cta").disabled =
+        !!listing &&
+        (mine
+          ? catalog.role !== "freelancer"
+          : !listing.enabled || catalog.role !== "client");
+      $("info").textContent = $("cta").disabled
+        ? "Check your marketplace role and listing eligibility."
+        : mine
+          ? "Only enable terms you approve."
+          : n === 3
+            ? "9 pairings · one assignment per freelancer."
+            : "Up to five rounds. Review before approving.";
+      if ($("disable"))
+        $("disable").onclick = async () => {
+          await api("policy/" + listing.id, null, "DELETE");
+          await load(mode);
+        };
+    }
+    async function load(mode) {
+      catalog = await api("catalog");
+      $("market").hidden = $("ask").hidden = !catalog.integrated;
+      $("inbox").hidden = catalog.role === "guest";
+      $("mode").length = 2;
+      for (const s of catalog.listings)
+        $("mode").add(
+          new Option(
+            (s.mine ? "My policy" : s.enabled ? "Client" : "Off") +
+              " · " +
+              s.title +
+              " #" +
+              s.id,
+            "m" + s.id,
+          ),
+        );
+      $("mode").value = mode;
+      if (!$("mode").value) $("mode").value = "1";
+      render();
+    }
+    $("mode").onchange = render;
+    $("reset").onclick = () => location.assign("/quickmatch");
+    $("setup").onsubmit = async (e) => {
+      e.preventDefault();
+      err();
+      $("results").innerHTML = "";
+      const mode = $("mode").value,
+        n = mode === "3" ? 3 : 1,
+        unit = $("unit").value.trim(),
+        button = $("cta");
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = "Working…";
+      try {
+        $("setup")
+          .querySelectorAll("input,select")
+          .forEach((el) => (el.disabled = true));
+        if (listing?.mine) {
+          if (
+            listing.enabled &&
+            !confirm("Replace this listing’s current negotiation policy?")
+          )
+            return;
+          await api(
+            "policy/" + listing.id,
+            { unit, policy: read("s0", sellerKeys) },
+            "PUT",
+          );
+          await load(mode);
+          $("info").textContent =
+            "Saved. Clients can now open this listing in QuickMatch.";
+          return;
+        }
+        const clients = [],
+          sellers = [];
+        for (let i = 0; i < n; i++) {
+          clients.push({
+            ...read("b" + i, clientKeys),
+            priority: $("b" + i + "priority").value,
+          });
+          if (!listing) sellers.push(read("s" + i, sellerKeys));
+        }
+        const v = await api("run", {
+          project: $("project").value,
+          unit,
+          clients,
+          sellers,
+          service: listing?.id || null,
+          provider: $("provider").value,
+        });
+        show(v);
+      } catch (ex) {
+        err(ex.message);
+      } finally {
+        $("setup")
+          .querySelectorAll("input,select")
+          .forEach((el) => (el.disabled = false));
+        $("provider").disabled = !!listing?.mine || n === 3;
+        button.disabled = false;
+        button.textContent = label;
+      }
+    };
+    function show(v) {
+      packet = v;
+      const r = v.report,
+        pairs = [...r.pairs].sort(
+          (a, b) => Number(b.selected) - Number(a.selected),
+        );
+      $("results").innerHTML =
+        '<div class="box"><div class="tag">03 / Review · ' +
+        esc(r.project) +
+        '</div><div class="line"><h2 class="stat">' +
+        (r.matched ? money(r.total) + " proposed" : "Walk away") +
+        '</h2><span class="marker">' +
+        r.matched +
+        " of " +
+        r.client_count +
+        " matched</span></div><p>" +
+        r.pairs.length +
+        (r.pairs.length === 1 ? " pairing · " : " pairings · ") +
+        r.rounds +
+        " total rounds · " +
+        r.checks +
+        " validated moves · " +
+        r.elapsed_ms +
+        " ms</p><p>" +
+        esc(r.status) +
+        '</p><div class="actions"><button id="download" class="primary">Export evidence JSON</button><button id="print">Print / Save PDF</button><button id="edit">Edit brief</button></div><small>' +
+        esc(
+          typeof r.origin === "string"
+            ? r.origin
+            : "TruWork listing #" + r.origin.id + " by " + r.origin.name,
+        ) +
+        " · " +
+        esc(r.created) +
+        "</small><small>Report SHA-256 · " +
+        esc(v.sha256) +
+        "</small></div>" +
+        pairs
+          .map((p, i) => {
+            const a = p.proposal,
+              c = p.change;
+            return (
+              '<div class="box"><div class="line"><h2>Client ' +
+              p.client +
+              " ↔ Freelancer " +
+              p.freelancer +
+              '</h2><span class="marker">' +
+              (p.selected ? "Recommended" : a ? "Alternative" : "Walk-away") +
+              "</span></div>" +
+              '<p class="log">Lowest fixed quote for this client · ' +
+              money(p.lowest_quote) +
+              " · " +
+              (p.lowest_fits
+                ? "meets initial requirements"
+                : "misses a requirement") +
+              "</p>" +
+              (a
+                ? '<div class="note"><b>' +
+                  money(a.price) +
+                  " · " +
+                  a.units +
+                  " " +
+                  esc(r.unit) +
+                  " · " +
+                  a.days +
+                  " days</b><br>" +
+                  a.revisions +
+                  " revisions · " +
+                  a.support +
+                  " support days · " +
+                  esc(p.fairness) +
+                  ' price split</div><div class="log"><b>Compared with the ' +
+                  money(p.listed) +
+                  " listing</b><p>" +
+                  money(c.quote_difference) +
+                  " lower · " +
+                  c.units +
+                  " fewer " +
+                  esc(r.unit) +
+                  " · " +
+                  c.extra_days +
+                  " extra days.</p><small>Compare workload as well as price. This difference can include a change in scope.</small></div>"
+                : "") +
+              '<p class="log">' +
+              esc(p.reason) +
+              "</p><details " +
+              (i === 0 ? "open" : "") +
+              "><summary>Transcript · " +
+              p.rounds +
+              " rounds · " +
+              p.checks +
+              " checks</summary>" +
+              p.transcript
+                .map(
+                  (t) =>
+                    '<div class="log"><b>R' +
+                    t.round +
+                    " / " +
+                    esc(t.agent) +
+                    " · " +
+                    esc(t.action) +
+                    "</b><p>" +
+                    esc(t.text) +
+                    "</p><small>" +
+                    esc(t.rationale || "") +
+                    " · " +
+                    esc(t.source) +
+                    "</small></div>",
+                )
+                .join("") +
+              "</details></div>"
+            );
+          })
+          .join("") +
+        '<div class="box"><h3>How to read the results</h3><p>' +
+        esc(r.allocation) +
+        "</p><p>" +
+        esc(r.fairness_method) +
+        "</p><small>Each move is checked against its owner’s rules. Acceptance checks both. Private fields are excluded from this report. Public offers can still reveal bargaining information.</small></div>";
+      $("download").onclick = () => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(
+          new Blob([JSON.stringify(packet, null, 2)], {
+            type: "application/json",
+          }),
+        );
+        a.download = "TruNego-" + r.id + ".json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      };
+      $("print").onclick = () => {
+        document.querySelectorAll("details").forEach((t) => (t.open = true));
+        window.print();
+      };
+      $("edit").onclick = () => $("setup").scrollIntoView();
+      $("results").focus();
+      $("results").scrollIntoView();
+    }
+    $("ask").onclick = () => {
+      const o = $("other");
+      o.hidden = false;
+      o.innerHTML =
+        '<h2>Ask TruWork</h2><p>Search public listing data by service or price. Answers come from SQLite.</p><form id="query"><label>Question<input required maxlength="180" id="q" value="Web services under ₹30000"></label><button class="actions">Look up services</button></form><div id="answers"></div>';
+      $("query").onsubmit = async (e) => {
+        e.preventDefault();
+        const r = await api("ask", { question: $("q").value });
+        $("answers").innerHTML =
+          "<p>" +
+          esc(r.answer) +
+          "</p>" +
+          r.sources
+            .map(
+              (s) =>
+                '<p class="log">#' +
+                s.id +
+                " · " +
+                esc(s.title) +
+                " by " +
+                esc(s.name) +
+                " · " +
+                money(s.quote) +
+                " · " +
+                s.days +
+                " days · " +
+                s.revisions +
+                " revisions · " +
+                s.support +
+                " days of support</p>",
+            )
+            .join("");
+      };
+    };
+    $("inbox").onclick = async () => {
+      const rows = await api("inbox"),
+        o = $("other");
+      o.hidden = false;
+      o.innerHTML =
+        "<h2>Proposed agreements</h2><p>Reopen Proposals to refresh. Approvals record intent only.</p>" +
+        (rows.length ? "" : "<p>No proposals yet.</p>");
+      for (const x of rows) {
+        const r = x.packet.report,
+          d = document.createElement("div");
+        d.className = "log";
+        d.innerHTML =
+          "<b>" +
+          esc(r.project) +
+          " · " +
+          money(r.total) +
+          "</b><p>Client " +
+          (x.client ? "approved" : "pending") +
+          " · Freelancer " +
+          (x.seller ? "approved" : "pending") +
+          "</p><button>Review terms</button>" +
+          (x.project_id ? ' <a class="outline" href="/marketplace?project=' + x.project_id + '">Sign Agreement &amp; Checkout →</a>' : "");
+        d.querySelector("button").onclick = () => {
+          show(x.packet);
+          if (!x[x.role]) {
+            const button = document.createElement("button");
+            button.textContent =
+              "Approve proposal as " +
+              (x.role === "seller" ? "freelancer" : "client");
+            button.onclick = async () => {
+              await api("approve/" + r.id, {});
+              button.remove();
+              await $("inbox").onclick();
+              o.scrollIntoView();
+            };
+            $("results").querySelector(".actions").append(button);
+          }
+        };
+        o.append(d);
+      }
+    };
+    $("setup").addEventListener("input", () => {
+      $("results").innerHTML = "";
+    });
+    const sid = new URLSearchParams(location.search).get("service");
+    load(sid ? "m" + sid : "1");
+  </script>
+</html>

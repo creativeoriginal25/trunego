@@ -17,7 +17,11 @@
       <button type="button" data-view="browse" class="active">Browse Services</button>
       <button type="button" data-view="clientDash" id="navClient">Client Dashboard</button>
       <button type="button" data-view="freelancerDash" id="navFreelancer">Freelancer Dashboard</button>
-      <a href="/live">TruNego Arena</a>
+      <div class="row">
+      <a class="pill" href="/live">2-Device Rooms</a>
+      <a class="pill" href="/quickmatch">QuickMatch</a>
+      <a class="pill" href="/freelance">Policy &amp; Evidence Desk</a>
+    </div>
       <button type="button" class="pill" id="themeToggle" aria-label="Toggle light mode">☀️ Light</button>
       <button type="button" class="pill" id="authStatusBtn">Sign in</button>
     </nav>
@@ -38,6 +42,20 @@
       <div class="search-bar">
         <input id="searchInput" type="search" placeholder="Search services (e.g. React, UI/UX, Video, SEO)...">
         <button type="button" class="pill primary" id="searchBtn">Search</button>
+      </div>
+      <div class="panel" style="padding:14px 18px; margin-bottom:18px;">
+        <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+          <strong>Marketplace AI Assistant (SQLite FTS5 RAG)</strong>
+          <span class="hint">Grounded in published services only · Private limits blocked</span>
+        </div>
+        <div class="rag-bar">
+          <input id="ragInput" placeholder="Ask e.g. Which web developers offer services below ₹25,000?">
+          <button type="button" class="pill" id="ragMicBtn" aria-label="Voice input for marketplace assistant" aria-pressed="false">🎙️ Voice</button>
+          <button type="button" class="pill primary" id="ragAskBtn">Ask Assistant</button>
+        </div>
+        <p id="ragVoiceStatus" class="hint" style="margin:6px 0 0;" aria-live="polite"></p>
+        <p id="ragAnswer" class="hint" style="margin:8px 0 0;"></p>
+        <div id="ragCards" class="rag-cards"></div>
       </div>
       <div class="cats" id="catChips"></div>
       <div class="grid" id="servicesGrid"></div>
@@ -125,14 +143,14 @@
             </div>
           </div>
           <p class="hint" id="inviteLine"></p>
-          <div class="arena-wrap">
-            <div class="arena-labels">
-              <span class="lbl-buyer">Client AI Agent</span>
-              <span class="lbl-seller">Freelancer AI Agent</span>
+          <div id="agentActivity" class="panel" style="padding:12px 14px; margin:10px 0;">
+            <div class="row" style="justify-content:space-between;">
+              <span class="badge" style="border-color:var(--buyer);color:var(--buyer);">Client AI Agent</span>
+              <span class="hint" id="agentStatusBadge">Idle</span>
+              <span class="badge" style="border-color:var(--seller);color:var(--seller);">Freelancer AI Agent</span>
             </div>
-            <iframe id="mktArena" src="/static/arena.html" title="TruNego Animated Robotic Negotiation Arena"></iframe>
+            <p class="hint" id="strategyNote" style="margin:8px 0 0;">Waiting for both agents to submit requirements...</p>
           </div>
-          <p class="hint" id="strategyNote">Waiting for both agents to enter the arena...</p>
           <div class="chat" id="negChat"></div>
           <div id="humanMoveBox" class="hidden" style="margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px;">
             <label for="hmOffer">Your Offer (INR)</label>
@@ -270,6 +288,15 @@
       </div>
     </div>
     <p class="error" id="dlgErr"></p>
+  </dialog>
+
+  <dialog id="artifactsDialog" style="max-width: 780px; width: 95vw;">
+    <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+      <h2 style="margin:0;">Negotiation Artifacts</h2>
+      <button type="button" class="pill" id="closeArtifactsDlg">×</button>
+    </div>
+    <div class="row" id="artifactsExportRow" style="margin-bottom: 12px;"></div>
+    <div id="artifactsBody" style="max-height: 65vh; overflow: auto; font-size: 13px;"></div>
   </dialog>
 
   <div id="notifToast" class="notif-toast hidden" role="status" aria-live="polite"></div>

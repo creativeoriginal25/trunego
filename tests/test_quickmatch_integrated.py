@@ -14,8 +14,8 @@ def test_quickmatch_page_and_settings():
     assert c.get("/quickmatch").status_code == 200
     assert "Tell TruNego what you want." in html
     assert "Negotiate for Me" in html
-    assert "/static/arena.html" in html
-    assert "Why TruNego?" in html
+    assert "/static/arena.html" not in html
+    assert "Negotiation Timeline" in html
 
     s = c.get("/api/quickmatch/settings")
     assert s.status_code == 200

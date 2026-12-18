@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from . import agreement as agreement_doc
 from . import marketplace_store as ms
-from . import payments, rooms, store
+from . import payments, rag, rooms, store
 
 router = APIRouter(prefix="/api/marketplace", tags=["TruWork Marketplace"])
 
@@ -245,6 +245,15 @@ def publish_service(body: ServiceIn, request: Request):
     _require_role(user["id"], "freelancer")
     svc = ms.create_service(user["id"], body.model_dump())
     return {"ok": True, "service": svc}
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=240)
+
+
+@router.post("/ask")
+def ask_marketplace(body: AskIn):
+    return rag.answer_marketplace_question(body.question)
 
 
 @router.delete("/services/{service_id}")

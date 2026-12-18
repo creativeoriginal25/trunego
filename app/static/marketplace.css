@@ -369,3 +369,25 @@ html.light .msg { background: #f8f9fc; border-color: #dde2ec; }
 html.light .msg.sys { background: #eef1f7; }
 html.light .badge { color: #333a48; border-color: #c4ccdc; }
 html.light .brand-badge { border-color: #c4ccdc; color: #0369a1; }
+
+.rag-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.rag-bar input { flex: 1; min-width: 210px; margin: 0; }
+.rag-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.rag-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+html.light .rag-card { background: #f8f9fc; }
+@media (max-width: 600px) {
+  .rag-bar { flex-direction: column; align-items: stretch; }
+}

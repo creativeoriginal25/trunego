@@ -1,0 +1,164 @@
+{
+  "report": {
+    "project": "Responsive website for a local café",
+    "unit": "pages",
+    "requested_provider": "rules",
+    "pairs": [
+      {
+        "client": 1,
+        "freelancer": 1,
+        "listed": 25000,
+        "transcript": [
+          {
+            "round": 1,
+            "agent": "client",
+            "action": "offer",
+            "source": "rules",
+            "text": "I propose ₹18,954 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Open on the highest-ranked permitted package.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 18954
+            }
+          },
+          {
+            "round": 1,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹24,300 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Quote the work requested.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 24300
+            }
+          },
+          {
+            "round": 2,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,290 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 20290
+            }
+          },
+          {
+            "round": 2,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹23,633 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 23633
+            }
+          },
+          {
+            "round": 3,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,655 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Move towards the last ask as the deadline approaches.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 20655
+            }
+          },
+          {
+            "round": 3,
+            "agent": "freelancer",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹22,967 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Reduce the ask within the approved range.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 22967
+            }
+          },
+          {
+            "round": 4,
+            "agent": "client",
+            "action": "counter",
+            "source": "rules",
+            "text": "I can do ₹20,655 for 10 pages in 14 days, with 2 revisions and 14 days of support.",
+            "rationale": "Hold the last offer while waiting for a lower ask.",
+            "terms": {
+              "units": 10,
+              "days": 14,
+              "revisions": 2,
+              "support": 14,
+              "price": 20655
+            }
+          },
+          {
+            "round": 4,
+            "agent": "validator",
+            "action": "walk away",
+            "source": "rules",
+            "text": "No mutually acceptable fee for the permitted scope and timing."
+          }
+        ],
+        "initial": {
+          "units": 10,
+          "days": 10,
+          "price": 25000,
+          "revisions": 2,
+          "support": 14
+        },
+        "listed_fits": false,
+        "outcome": "walk-away",
+        "rounds": 4,
+        "checks": 7,
+        "fairness": "N/A",
+        "proposal": null,
+        "reason": "No mutually acceptable fee for the permitted scope and timing.",
+        "selected": false,
+        "lowest_quote": 25000,
+        "lowest_fits": false
+      }
+    ],
+    "priorities": [
+      "scope"
+    ],
+    "matched": 0,
+    "client_count": 1,
+    "seller_count": 1,
+    "total": 0,
+    "rounds": 4,
+    "checks": 7,
+    "allocation": "Maximise matches, minimise relative priority loss, then total INR, then rounds. One job per freelancer per run.",
+    "fairness_method": "Monetary surplus above the package minimum only. Twice the smaller share gives the balance. Balanced >=70%, moderate >=35%, otherwise uneven. Equal boundary means no surplus.",
+    "status": "Proposed terms only. No signature, booking or payment.",
+    "id": "fa6a87718bcbe628b69e",
+    "created": "2026-12-18T16:55:41.324368+00:00",
+    "origin": "Editable simulation. All parties are fictional.",
+    "elapsed_ms": 0.33,
+    "engine": "TruNego freelance 1.0",
+    "service": null
+  },
+  "sha256": "9192e900568de21d959b5a55400bc2a007c17d9d6730529e135e4c5ac9e9de3e"
+}
