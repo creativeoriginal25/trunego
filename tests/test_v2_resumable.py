@@ -394,3 +394,315 @@ def test_simplified_3step_client_and_atomic_freelancer_ux():
     for expected in ("Your project. Your budget.", "Let AI negotiate for you.", "Explore Freelancers", "What service do you offer?", "Negotiate for Me", "Activate My AI Agent", "Your AI agent is active.", "Demo Lab"):
         assert expected in page
 
+
+def test_hil_increase_budget_23000_and_adjust_scope():
+    fl = _user("freelancer", "Scope Fl")
+    cl = _user("client", "Scope Cl")
+    sid = _publish(fl, "Scope & Budget Portal", 25000, days=10, floor=19500)
+
+    # 1. Increase budget to ₹23,000 -> resumes same neg_id and reaches PROPOSAL_READY
+    r1 = cl.post("/api/v2/negotiations", json={
+        "service_id": sid, "work_summary": "Portal", "max_budget": 18500,
+        "max_days": 14, "target_units": 10, "min_units": 8, "revisions": 2, "support_days": 14, "sync": True,
+    }).json()
+    assert r1["status"] == "WAITING_FOR_CLIENT"
+    aid1 = r1["pending_approval"]["approval_id"]
+    res1 = cl.post(f"/api/v2/negotiations/{r1['neg_id']}/decision", json={
+        "approval_id": aid1, "decision": "increase_budget", "new_amount": 23000, "sync": True,
+    })
+    assert res1.status_code == 200, res1.text
+    d1 = res1.json()
+    assert d1["neg_id"] == r1["neg_id"]
+    assert d1["status"] == "PROPOSAL_READY"
+    assert d1["pending_approval"] is None
+    assert d1["proposal"]["price"] <= 23000
+    assert d1["your_private_bounds"]["max_budget"] == 23000
+
+    # 2. Adjust optional scope (lowers min_units from 8 to 6, unlocking ₹19,800 budget)
+    r2 = cl.post("/api/v2/negotiations", json={
+        "service_id": sid, "work_summary": "Portal", "max_budget": 19800,
+        "max_days": 14, "target_units": 10, "min_units": 8, "revisions": 2, "support_days": 14, "sync": True,
+    }).json()
+    assert r2["status"] == "WAITING_FOR_CLIENT"
+    aid2 = r2["pending_approval"]["approval_id"]
+    res2 = cl.post(f"/api/v2/negotiations/{r2['neg_id']}/decision", json={
+        "approval_id": aid2, "decision": "adjust_scope", "sync": True,
+    })
+    assert res2.status_code == 200, res2.text
+    d2 = res2.json()
+    assert d2["status"] == "PROPOSAL_READY"
+    assert d2["pending_approval"] is None
+    assert d2["proposal"]["price"] <= 19800
+    assert d2["proposal"]["units"] < 8
+    assert d2["your_private_bounds"]["min_units"] == 6
+
+
+def test_hil_concurrent_double_click_stale_refresh_and_cross_tab_sync():
+    import concurrent.futures
+    import time
+
+    fl = _user("freelancer", "Race Fl")
+    cl = _user("client", "Race Cl")
+    intruder = _user("client", "Race Intruder")
+    sid = _publish(fl, "Concurrency App", 25000, days=10, floor=19500)
+
+    r = cl.post("/api/v2/negotiations", json={
+        "service_id": sid, "work_summary": "Race app", "max_budget": 18500,
+        "max_days": 14, "target_units": 10, "min_units": 8, "revisions": 2, "support_days": 14, "sync": True,
+    }).json()
+    nid = r["neg_id"]
+    aid = r["pending_approval"]["approval_id"]
+
+    # Unauthorized third party and wrong role cannot approve
+    assert intruder.post(f"/api/v2/negotiations/{nid}/decision", json={
+        "approval_id": aid, "decision": "increase_budget", "new_amount": 23000, "sync": True,
+    }).status_code == 403
+    assert fl.post(f"/api/v2/negotiations/{nid}/decision", json={
+        "approval_id": aid, "decision": "increase_budget", "new_amount": 23000, "sync": True,
+    }).status_code == 403
+
+    # Stale / bogus approval ID rejected
+    assert cl.post(f"/api/v2/negotiations/{nid}/decision", json={
+        "approval_id": "deadbeef1234", "decision": "increase_budget", "new_amount": 23000, "sync": True,
+    }).status_code == 403
+
+    # Concurrent double-click / multi-tab approval: exactly 1 wins, 1 gets 403 already-processed
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(cl.post, f"/api/v2/negotiations/{nid}/decision", json={
+            "approval_id": aid, "decision": "increase_budget", "new_amount": 23000, "sync": False,
+        })
+        f2 = pool.submit(cl.post, f"/api/v2/negotiations/{nid}/decision", json={
+            "approval_id": aid, "decision": "increase_budget", "new_amount": 23000, "sync": False,
+        })
+        resps = [f1.result(), f2.result()]
+
+    codes = sorted([x.status_code for x in resps])
+    assert codes == [200, 403], [x.text for x in resps]
+    loser = next(x for x in resps if x.status_code == 403)
+    assert "already been processed" in loser.json()["detail"].lower()
+
+    # Wait briefly for background runner (pace=0 in pytest) to finish and check refresh from another tab
+    for _ in range(40):
+        latest = cl.get(f"/api/v2/negotiations/{nid}").json()
+        if latest["status"] == "PROPOSAL_READY":
+            break
+        time.sleep(0.05)
+    assert latest["status"] == "PROPOSAL_READY"
+    assert latest["pending_approval"] is None
+    assert fl.get(f"/api/v2/negotiations/{nid}").json()["status"] == "PROPOSAL_READY"
+
+
+def test_hil_server_restart_while_waiting_and_resume_with_existing_transcript(tmp_path):
+    from app import config, marketplace_store as ms, store
+
+    old_db_path = config.DB_PATH
+    db_file = str(tmp_path / "restart_hil.db")
+    with store._lock:
+        if store._conn is not None:
+            store._conn.close()
+            store._conn = None
+        config.DB_PATH = db_file
+        store._db()
+    ms.init_schema()
+    eng.init_schema()
+
+    try:
+        fl = _user("freelancer", "Restart Fl")
+        cl = _user("client", "Restart Cl")
+        sid = _publish(fl, "Restart Portal", 25000, days=10, floor=19500)
+
+        # Case 1: Pause in WAITING_FOR_CLIENT, simulate full server restart (close DB + clear locks), then resume
+        r1 = cl.post("/api/v2/negotiations", json={
+            "service_id": sid, "work_summary": "Restart portal", "max_budget": 18500,
+            "max_days": 14, "target_units": 10, "min_units": 8, "revisions": 2, "support_days": 14, "sync": True,
+        }).json()
+        assert r1["status"] == "WAITING_FOR_CLIENT"
+        nid1 = r1["neg_id"]
+        aid1 = r1["pending_approval"]["approval_id"]
+
+        # Simulate server restart
+        with store._lock:
+            if store._conn is not None:
+                store._conn.close()
+                store._conn = None
+        with eng._RUNNERS_LOCK:
+            eng._ACTIVE_RUNNERS.clear()
+            eng._QUEUED_RUNNERS.clear()
+            eng._STEP_LOCKS.clear()
+
+        refreshed = cl.get(f"/api/v2/negotiations/{nid1}").json()
+        assert refreshed["status"] == "WAITING_FOR_CLIENT"
+        assert refreshed["pending_approval"]["approval_id"] == aid1
+
+        resumed = cl.post(f"/api/v2/negotiations/{nid1}/decision", json={
+            "approval_id": aid1, "decision": "increase_budget", "new_amount": 23000, "sync": True,
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["status"] == "PROPOSAL_READY"
+
+        # Case 2: Resume with existing multi-round transcript (out-of-rounds HIL at round 2 -> increase_budget -> round 3 PROPOSAL_READY)
+        s2 = _publish(fl, "Mid-Transcript Service", 28000, days=10, floor=22000)
+        # Stub LLM that offers 25000 (client) and 26500 (freelancer) during rounds 1..2 so round 2 ends in WAITING_FOR_CLIENT with 4 turns
+        class StubMidLLM:
+            name = "gemini:stub-mid"
+            def complete_json(self, sys_p, usr_p):
+                u = json.loads(usr_p)
+                if "max_budget" in u["your_private_constraints"]:
+                    return json.dumps({
+                        "action": "offer" if u["round"] == 1 else "counter_offer",
+                        "offer_price": 25000, "scope_units": 10, "delivery_days": 10,
+                        "revisions": 2, "support_days": 14, "strategy": "progressive_concession",
+                        "public_message": "Offering 25000 for 10 pages.", "decision_summary": "Stub client offer",
+                    })
+                return json.dumps({
+                    "action": "counter_offer",
+                    "offer_price": 26500, "scope_units": 10, "delivery_days": 10,
+                    "revisions": 2, "support_days": 14, "strategy": "progressive_concession",
+                    "public_message": "Offering 26500 for 10 pages.", "decision_summary": "Stub freelancer offer",
+                })
+        orig_res, orig_get = eng.resolve_provider, eng.get_llm
+        eng.resolve_provider = lambda p: "gemini"
+        eng.get_llm = lambda p: StubMidLLM()
+        try:
+            r2 = cl.post("/api/v2/negotiations", json={
+                "service_id": s2, "work_summary": "Transcript app", "max_budget": 26000,
+                "max_days": 10, "target_units": 10, "min_units": 10, "revisions": 2, "support_days": 14,
+                "persona": "firm", "max_rounds": 2, "provider": "gemini", "sync": True,
+            }).json()
+
+            assert r2["status"] == "WAITING_FOR_CLIENT"
+            prior_turns = len(r2["turns"])
+            assert prior_turns == 4
+            aid2 = r2["pending_approval"]["approval_id"]
+
+            # Resume with deterministic offline mock rules so round 3 accepts existing 26,500 offer under new 27,000 cap
+            eng.resolve_provider = lambda p: "mock"
+            after = cl.post(f"/api/v2/negotiations/{r2['neg_id']}/decision", json={
+                "approval_id": aid2, "decision": "increase_budget", "new_amount": 27000, "sync": True,
+            }).json()
+        finally:
+            eng.resolve_provider, eng.get_llm = orig_res, orig_get
+        assert after["neg_id"] == r2["neg_id"]
+        assert after["status"] == "PROPOSAL_READY"
+        assert len(after["turns"]) > prior_turns
+        assert after["turns"][:prior_turns] == r2["turns"]
+    finally:
+        with store._lock:
+            if store._conn is not None:
+                store._conn.close()
+                store._conn = None
+            config.DB_PATH = old_db_path
+            store._db()
+        ms.init_schema()
+        eng.init_schema()
+
+
+def test_hil_one_to_many_isolation_and_stale_pending_hidden():
+    from app import store
+
+    fl1 = _user("freelancer", "O2M Fl 1")
+    fl2 = _user("freelancer", "O2M Fl 2")
+    cl = _user("client", "O2M Client")
+
+    s1 = _publish(fl1, "O2M Web One", 25000, days=10, floor=21000)
+    s2 = _publish(fl2, "O2M Web Two", 26000, days=10, floor=22000)
+
+    o2m = cl.post("/api/v2/negotiations/one-to-many", json={
+        "work_summary": "O2M website", "max_budget": 18000, "max_days": 14,
+        "target_units": 10, "min_units": 8, "revisions": 2, "support_days": 14,
+        "service_ids": [s1, s2],
+    }).json()
+    assert len(o2m["comparison"]) == 2
+    n1, n2 = o2m["comparison"][0]["neg_id"], o2m["comparison"][1]["neg_id"]
+
+    v1 = cl.get(f"/api/v2/negotiations/{n1}").json()
+    v2 = cl.get(f"/api/v2/negotiations/{n2}").json()
+    assert v1["status"] == "WAITING_FOR_CLIENT" and v2["status"] == "WAITING_FOR_CLIENT"
+    aid1 = v1["pending_approval"]["approval_id"]
+    aid2 = v2["pending_approval"]["approval_id"]
+    assert aid1 != aid2
+
+    # Approval ID from n2 cannot be used on n1
+    assert cl.post(f"/api/v2/negotiations/{n1}/decision", json={
+        "approval_id": aid2, "decision": "increase_budget", "new_amount": 24000, "sync": True,
+    }).status_code == 403
+
+    # Approving n1 affects ONLY n1, leaving n2 in WAITING_FOR_CLIENT
+    done1 = cl.post(f"/api/v2/negotiations/{n1}/decision", json={
+        "approval_id": aid1, "decision": "increase_budget", "new_amount": 24000, "sync": True,
+    }).json()
+    assert done1["status"] == "PROPOSAL_READY"
+    assert done1["pending_approval"] is None
+    v2_after = cl.get(f"/api/v2/negotiations/{n2}").json()
+    assert v2_after["status"] == "WAITING_FOR_CLIENT"
+    assert v2_after["pending_approval"]["approval_id"] == aid2
+
+    # Even if stale pending_approval_json exists in DB when status != WAITING_FOR_*, public_view must hide it
+    with store._lock:
+        store._db().execute(
+            "UPDATE trunego_sessions SET pending_approval_json=? WHERE neg_id=?",
+            (json.dumps({"approval_id": "stale999", "for_role": "client"}), n1),
+        )
+        store._db().commit()
+    assert cl.get(f"/api/v2/negotiations/{n1}").json()["pending_approval"] is None
+
+
+def test_frontend_has_no_native_alerts_and_has_inline_hil_guards():
+    from pathlib import Path
+
+    js = (Path(__file__).resolve().parent.parent / "app" / "static" / "marketplace.js").read_text(encoding="utf-8")
+    assert "alert(" not in js
+    assert "Processing your decision..." in js
+    assert "awaitingMyDecision" in js
+
+
+def test_role_based_homepage_separation_and_returning_freelancer_api():
+    fl = _user("freelancer", "Home Fl")
+    cl = _user("client", "Home Cl")
+
+    # 1. Backend strict role enforcement
+    assert cl.post("/api/v2/freelancer/extract", json={"text": "I build sites for ₹25,000, min ₹19,000 in 10 days."}).status_code == 403
+    assert cl.get("/api/v2/freelancer/summary").status_code == 403
+    assert fl.post("/api/v2/negotiate-auto", json={"instruction": "Website under ₹21,000", "sync": True}).status_code == 403
+
+    # 2. Exact placeholder extraction works cleanly
+    ex = fl.post("/api/v2/freelancer/extract", json={
+        "text": "I build e-commerce websites for ₹25,000. My minimum acceptable fee is ₹19,000, and I deliver within 10 days."
+    }).json()
+    assert ex["listed_price"] == 25000
+    assert ex["private_min_fee"] == 19000
+    assert ex["delivery_days"] == 10
+
+    # 3. Initial summary -> 0 services, agent_status == "none"
+    s0 = fl.get("/api/v2/freelancer/summary").json()
+    assert s0["agent_status"] == "none"
+    assert s0["counts"]["published_services"] == 0
+
+    # 4. Activate service, then update same service_id -> NO duplicate service created
+    act1 = fl.post("/api/v2/freelancer/activate", json={
+        "title": "E-Commerce Websites", "description": "E-commerce site with payments.",
+        "listed_price": 25000, "private_min_fee": 19000, "delivery_days": 10,
+    }).json()
+    sid = act1["service"]["id"]
+    act2 = fl.post("/api/v2/freelancer/activate", json={
+        "service_id": sid, "title": "E-Commerce Websites Pro", "description": "Updated e-commerce site.",
+        "listed_price": 26000, "private_min_fee": 19500, "delivery_days": 9,
+    }).json()
+    assert act2["service"]["id"] == sid
+    assert act2["updated_existing"] is True
+
+    s1 = fl.get("/api/v2/freelancer/summary").json()
+    assert s1["agent_status"] == "active"
+    assert s1["counts"]["published_services"] == 1
+    assert s1["services"][0]["policy"]["floor"] == 19500
+
+    # 5. Marketplace HTML has neutral loading state and both role-specific homepages hidden initially
+    html = fl.get("/marketplace").text
+    assert 'id="viewLoading"' in html
+    assert 'id="viewBrowse" class="hidden"' in html
+    assert 'id="viewFreelancerDash" class="hidden"' in html
+    assert "Your skills. Your rates." in html
+    assert "Your minimum acceptable fee stays confidential." in html
+    assert "Describe Service" in html and "Activate AI" in html and "Review Offers" in html
+
+

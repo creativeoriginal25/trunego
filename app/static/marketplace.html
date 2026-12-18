@@ -17,9 +17,10 @@
       <span class="brand-badge">Powered by TruNego</span>
     </a>
     <nav class="nav" aria-label="Marketplace navigation">
-      <button type="button" data-view="browse" class="active hidden" id="navHomeBtn">Home</button>
-      <button type="button" data-view="clientDash" id="navClient">My Negotiations</button>
-      <button type="button" data-view="freelancerDash" id="navFreelancer">My Services</button>
+      <button type="button" data-view="home" class="active hidden" id="navHomeBtn">Home</button>
+      <button type="button" data-view="clientDash" class="hidden" id="navClient">My Negotiations</button>
+      <button type="button" data-view="freelancerDash" class="hidden" id="navFreelancer">My Services</button>
+      <button type="button" data-view="freelancerInbox" class="hidden" id="navIncomingNegs">Incoming Negotiations</button>
       <button type="button" data-view="notifications" id="navNotifs" class="icon-btn hidden" aria-label="Notifications" title="Notifications">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         <span class="notif-dot" id="notifCount">0</span>
@@ -49,8 +50,29 @@
   </header>
 
   <main class="container">
-    <!-- VIEW 1: AI-FIRST MINIMAL CLIENT HOMEPAGE -->
-    <section id="viewBrowse">
+    <!-- NEUTRAL LOADING STATE (Prevents role flash before auth/profile resolution) -->
+    <section id="viewLoading" class="ai-home-wrap" style="padding:72px 0;" aria-live="polite">
+      <div class="loading-pill">Loading your TruWork workspace…</div>
+    </section>
+
+    <!-- GUEST HOME (Displayed when not signed in) -->
+    <section id="viewGuestHome" class="hidden">
+      <div class="ai-home-wrap">
+        <div class="hero-minimal">
+          <span class="eyebrow">AI-POWERED FREELANCE NEGOTIATION</span>
+          <h1>Fair deals without<br><span class="ai-gradient">exposing your limits.</span></h1>
+          <p class="hero-sub">Sign in or create an account to let TruNego negotiate project terms privately on your behalf.</p>
+        </div>
+        <div class="row" style="justify-content:center; gap:12px; margin-top:20px;">
+          <button type="button" class="pill primary" id="guestClientBtn">I want to hire (Client)</button>
+          <button type="button" class="pill" id="guestFreelancerBtn">I offer services (Freelancer)</button>
+          <button type="button" class="pill" id="guestSignInBtn">Sign in</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 1: AI-FIRST MINIMAL CLIENT HOMEPAGE (role == "client" only) -->
+    <section id="viewBrowse" class="hidden">
       <div class="ai-home-wrap">
         <div class="tri-stepper" id="homeTriStepper" aria-label="Negotiation steps">
           <span class="tri-step active" data-step="1"><span class="tri-num">01</span> Describe</span>
@@ -67,7 +89,7 @@
         </div>
 
         <div class="ai-composer" id="aiComposer">
-          <textarea id="homeNlInput" rows="2" aria-label="Describe your freelance project and budget" placeholder='I need an e-commerce website within ₹21,000, delivered in 14 days. Payment integration is compulsory.'></textarea>
+          <textarea id="homeNlInput" rows="2" aria-label="Describe your freelance project and budget" placeholder='I need an e-commerce website within ₹21,000, delivered in 14 days with payment integration.'></textarea>
           <div class="composer-bar">
             <div class="composer-left">
               <button type="button" class="mic-btn" id="homeNlMicBtn" aria-label="Voice input for project requirement" aria-pressed="false">
@@ -201,6 +223,7 @@
           </div>
           <p class="hint" style="margin:0 0 8px;">Blue: Client offers · Orange: Freelancer asks · Green: Proposal · Private limits stay hidden.</p>
           <div id="simGraphWrap" class="sim-graph-wrap"></div>
+          <div id="simInlineStatus" class="sim-inline-status hidden" role="status" aria-live="polite"></div>
           <div id="simHilBox" class="sim-hil hidden"></div>
         </div>
 
@@ -388,88 +411,143 @@
       <div id="clientProjectsList"></div>
     </section>
 
-    <!-- VIEW 5: FREELANCER ONE-TIME SETUP + ACTIVITY INBOX -->
+    <!-- VIEW 5: FREELANCER HOMEPAGE & RETURNING AGENT DASHBOARD (role == "freelancer" only) -->
     <section id="viewFreelancerDash" class="hidden">
-      <div class="panel">
-        <div class="row" style="justify-content:space-between;">
-          <div>
-            <h2 style="margin:0;">What service do you offer?</h2>
-            <p class="hint" style="margin:4px 0 0;">Configure your agent once. TruNego negotiates incoming offers automatically while strictly protecting your private minimum.</p>
-          </div>
-          <span id="flActiveStatus" class="badge ok hidden">Your AI agent is active.</span>
-        </div>
-
-        <div class="nl-hero-box" style="margin-top:12px;">
-          <div class="rag-bar">
-            <input id="flNlInput" placeholder='e.g. "I build full-stack websites for ₹25,000. My private minimum is ₹19,000 and I deliver within 10 days."'>
-            <button type="button" class="pill" id="flNlMicBtn" aria-label="Voice input for freelancer service">🎙️ Speak</button>
-          </div>
-          <p id="flClarify" class="hint" style="margin:6px 0 0;"></p>
-        </div>
-
-        <form id="serviceForm" style="margin-top:12px;">
-          <div class="two-col">
-            <div><label for="sTitle">1. Service &amp; Deliverables</label><input id="sTitle" required maxlength="120" placeholder="e.g. Full-Stack Responsive Website"></div>
-            <div><label for="sDays">4. Delivery Time (Days)</label><input id="sDays" type="number" min="1" value="10" required></div>
-          </div>
-          <div class="two-col">
-            <div><label for="sPrice">2. Listed Price (INR · Public)</label><input id="sPrice" type="number" min="500" required placeholder="25000"></div>
-            <div><label for="sFloor">3. Private Minimum Fee (INR · Never published)</label><input id="sFloor" type="number" min="500" required placeholder="19000"></div>
-          </div>
-          <label for="sDesc" class="hidden">Public Description</label>
-          <input id="sDesc" type="hidden">
-
-          <details class="adv-box" style="margin-top:10px;">
-            <summary>Account Settings &amp; Advanced Agent Preferences</summary>
-            <div class="two-col" style="margin-top:10px;">
-              <div><label for="sCat">Category</label>
-                <select id="sCat">
-                  <option value="web-dev">Web Development</option><option value="ui-ux">UI/UX Design</option>
-                  <option value="app-dev">App Development</option><option value="graphic-design">Graphic Design</option>
-                  <option value="video-editing">Video Editing</option><option value="digital-marketing">Digital Marketing</option>
-                </select>
+      <!-- Returning Freelancer Agent Dashboard (auto-shown when services exist) -->
+      <div id="flReturningDash" class="hidden">
+        <div class="panel">
+          <div class="row" style="justify-content:space-between; align-items:flex-start;">
+            <div>
+              <div class="row" style="gap:10px; margin-bottom:6px;">
+                <span id="flAgentBadge" class="badge ok">AI Agent Active</span>
+                <span id="flActiveStatus" class="hint hidden">Your AI agent is active.</span>
               </div>
-              <div><label for="sCapacity">Active Project Capacity</label><input id="sCapacity" type="number" min="1" max="20" value="2"></div>
+              <h2 style="margin:0;">Your Freelancer AI Workspace</h2>
+              <p class="hint" style="margin:4px 0 0;">Live status from your saved service policies, incoming negotiations, and agreements.</p>
             </div>
-            <div class="two-col">
-              <div><label for="sUnits">Included Scope Units (pages)</label><input id="sUnits" type="number" min="1" value="10"></div>
-              <div><label for="sRevs">Max Revisions</label><input id="sRevs" type="number" min="0" value="2"></div>
+            <div class="row">
+              <button type="button" class="pill primary" id="flAddServiceBtn">+ Add another service</button>
+              <button type="button" class="pill" id="flEditPrefsBtn">Edit agent preferences</button>
+              <button type="button" class="pill" id="flToggleAiBtn">Suspend AI</button>
             </div>
-            <div class="two-col">
-              <div><label for="sSup">Support Period (Days)</label><input id="sSup" type="number" min="0" value="14"></div>
-              <div><label for="sCredit">Scope Credit / Page (INR)</label><input id="sCredit" type="number" min="0" value="1000"></div>
-            </div>
-            <div class="two-col">
-              <div><label for="sExtension">Flexible Deadline Discount (INR)</label><input id="sExtension" type="number" min="0" value="500"></div>
-              <div><label for="sStrat">Strategy Preference</label>
-                <select id="sStrat"><option value="balanced">Balanced</option><option value="firm">Firm</option><option value="cooperative">Cooperative</option></select>
-              </div>
-            </div>
-            <label for="sPayPref">Preferred Payment Terms</label>
-            <input id="sPayPref" value="50% upfront, 50% on delivery" maxlength="120">
-            <h4 style="margin:14px 0 6px;">Public Profile (Optional)</h4>
-            <div class="two-col">
-              <div><label for="pHeadline">Professional Headline</label><input id="pHeadline" maxlength="120" placeholder="e.g. Full-Stack Developer"></div>
-              <div><label for="pSkills">Skills (comma-separated)</label><input id="pSkills" placeholder="React, FastAPI, SQLite"></div>
-            </div>
-            <div class="two-col">
-              <div><label for="pRate">Hourly Rate (INR)</label><input id="pRate" type="number" min="100"></div>
-              <div><label for="pBio">Bio</label><input id="pBio" maxlength="800" placeholder="Short bio"></div>
-            </div>
-            <button type="button" class="pill" id="saveProfileBtn" style="margin-top:8px;">Save Public Profile</button>
-            <p class="hint" id="profMsg"></p>
-            <h4 style="margin:14px 0 6px;">Manage Active Services &amp; AI Policies</h4>
-            <div id="myServicesList" class="grid"></div>
-          </details>
+          </div>
 
-          <button type="submit" class="pill primary" id="flActivateBtn" style="margin-top:14px;">Activate My AI Agent</button>
-        </form>
-        <p class="hint" id="svcMsg"></p>
+          <div class="fl-metrics-grid" id="flMetricsGrid">
+            <div class="fl-metric-card"><span class="hint">Published services</span><strong id="flStatServices">0</strong></div>
+            <div class="fl-metric-card"><span class="hint">Active negotiations</span><strong id="flStatActiveNegs">0</strong></div>
+            <div class="fl-metric-card"><span class="hint">Pending human approvals</span><strong id="flStatPendingHil">0</strong></div>
+            <div class="fl-metric-card"><span class="hint">Proposed agreements</span><strong id="flStatProposed">0</strong></div>
+            <div class="fl-metric-card"><span class="hint">Confirmed projects</span><strong id="flStatConfirmed">0</strong></div>
+          </div>
+        </div>
       </div>
 
-      <div class="panel">
-        <h3 style="margin-top:0;">Unified Activity Inbox</h3>
-        <p class="hint">Incoming negotiations, recommended proposals, electronic agreements, and confirmed projects.</p>
+      <!-- AI-First Freelancer Onboarding / Service Composer -->
+      <div id="flOnboardingWrap">
+        <div class="ai-home-wrap">
+          <div class="tri-stepper" id="flTriStepper" aria-label="Freelancer setup steps">
+            <span class="tri-step active" data-step="1"><span class="tri-num">01</span> Describe Service</span>
+            <span class="tri-sep"></span>
+            <span class="tri-step" data-step="2"><span class="tri-num">02</span> Activate AI</span>
+            <span class="tri-sep"></span>
+            <span class="tri-step" data-step="3"><span class="tri-num">03</span> Review Offers</span>
+          </div>
+
+          <div class="hero-minimal">
+            <span class="eyebrow">AI-POWERED FREELANCER AGENT</span>
+            <h1>Your skills. Your rates.<br><span class="ai-gradient">Let AI negotiate for you.</span></h1>
+            <p class="hero-sub">Describe your service and set your private limits. Your AI agent handles incoming negotiations automatically.</p>
+          </div>
+
+          <form id="serviceForm">
+            <div class="ai-composer" id="flAiComposer">
+              <textarea id="flNlInput" rows="2" aria-label="Describe your service, listed price, minimum fee, and delivery days" placeholder='I build e-commerce websites for ₹25,000. My minimum acceptable fee is ₹19,000, and I deliver within 10 days.'></textarea>
+              <div class="composer-bar">
+                <div class="composer-left">
+                  <button type="button" class="mic-btn" id="flNlMicBtn" aria-label="Voice input for freelancer service" aria-pressed="false">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                    <span>Speak</span>
+                  </button>
+                  <span id="flClarify" class="hint" aria-live="polite"></span>
+                </div>
+                <div class="row">
+                  <button type="button" class="pill hidden" id="flCancelEditBtn">Cancel</button>
+                  <button type="submit" class="pill primary go-btn" id="flActivateBtn">
+                    <span id="flActivateLabel">Activate My AI Agent</span>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <p class="privacy-note">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>Your minimum acceptable fee stays confidential.</span>
+            </p>
+
+            <div class="chips-grid" id="flExtractChips" style="text-align:left;">
+              <label class="extract-chip"><span>Service &amp; Deliverables</span><input id="sTitle" maxlength="120" placeholder="e.g. E-commerce Websites"></label>
+              <label class="extract-chip"><span>Listed Price (₹)</span><input id="sPrice" type="number" min="500" placeholder="25000"></label>
+              <label class="extract-chip"><span>Private Min Fee (₹)</span><input id="sFloor" type="number" min="500" placeholder="19000"></label>
+              <label class="extract-chip"><span>Delivery (days)</span><input id="sDays" type="number" min="1" max="365" placeholder="10"></label>
+            </div>
+            <label for="sDesc" class="hidden">Public Description</label>
+            <input id="sDesc" type="hidden">
+            <input id="sEditingServiceId" type="hidden">
+
+            <details class="adv-box" id="flAdvBox" style="margin-top:14px; text-align:left;">
+              <summary>What service do you offer? · Account Settings &amp; Advanced Agent Preferences</summary>
+              <div class="two-col" style="margin-top:10px;">
+                <div><label for="sCat">Category</label>
+                  <select id="sCat">
+                    <option value="web-dev">Web Development</option><option value="ui-ux">UI/UX Design</option>
+                    <option value="app-dev">App Development</option><option value="graphic-design">Graphic Design</option>
+                    <option value="video-editing">Video Editing</option><option value="digital-marketing">Digital Marketing</option>
+                  </select>
+                </div>
+                <div><label for="sCapacity">Active Project Capacity</label><input id="sCapacity" type="number" min="1" max="20" value="2"></div>
+              </div>
+              <div class="two-col">
+                <div><label for="sUnits">Included Scope Units (pages)</label><input id="sUnits" type="number" min="1" value="10"></div>
+                <div><label for="sRevs">Max Revisions</label><input id="sRevs" type="number" min="0" value="2"></div>
+              </div>
+              <div class="two-col">
+                <div><label for="sSup">Support Period (Days)</label><input id="sSup" type="number" min="0" value="14"></div>
+                <div><label for="sCredit">Scope Credit / Page (INR)</label><input id="sCredit" type="number" min="0" value="1000"></div>
+              </div>
+              <div class="two-col">
+                <div><label for="sExtension">Flexible Deadline Discount (INR)</label><input id="sExtension" type="number" min="0" value="500"></div>
+                <div><label for="sStrat">Strategy Preference</label>
+                  <select id="sStrat"><option value="balanced">Balanced</option><option value="firm">Firm</option><option value="cooperative">Cooperative</option></select>
+                </div>
+              </div>
+              <label for="sPayPref">Preferred Payment Terms</label>
+              <input id="sPayPref" value="50% upfront, 50% on delivery" maxlength="120">
+              <h4 style="margin:14px 0 6px;">Public Profile (Optional)</h4>
+              <div class="two-col">
+                <div><label for="pHeadline">Professional Headline</label><input id="pHeadline" maxlength="120" placeholder="e.g. Full-Stack Developer"></div>
+                <div><label for="pSkills">Skills (comma-separated)</label><input id="pSkills" placeholder="React, FastAPI, SQLite"></div>
+              </div>
+              <div class="two-col">
+                <div><label for="pRate">Hourly Rate (INR)</label><input id="pRate" type="number" min="100"></div>
+                <div><label for="pBio">Bio</label><input id="pBio" maxlength="800" placeholder="Short bio"></div>
+              </div>
+              <button type="button" class="pill" id="saveProfileBtn" style="margin-top:8px;">Save Public Profile</button>
+              <p class="hint" id="profMsg"></p>
+            </details>
+          </form>
+          <p class="hint" id="svcMsg" style="margin-top:8px;"></p>
+        </div>
+      </div>
+
+      <div class="panel" id="flServicesPanel" style="margin-top:18px;">
+        <h3 style="margin-top:0;">Published Services &amp; AI Policies</h3>
+        <div id="myServicesList" class="grid"></div>
+      </div>
+
+      <div class="panel" id="flInboxSection">
+        <h3 style="margin-top:0;">Incoming Negotiations &amp; Activity Inbox</h3>
+        <p class="hint">Active negotiations, pending human approvals, proposed agreements, and confirmed projects.</p>
         <div id="freelancerV2List"></div>
         <div id="freelancerProjectsList" style="margin-top:10px;"></div>
       </div>

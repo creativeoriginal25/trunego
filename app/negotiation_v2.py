@@ -208,7 +208,7 @@ def get_service_policy(service_id: int, request: Request):
     svc = ms.get_service(service_id)
     if not svc or not svc["active"]:
         raise HTTPException(404, "Service not found.")
-    if svc["freelancer_id"] != user["id"]:
+    if _role_of(user["id"]) != "freelancer" or svc["freelancer_id"] != user["id"]:
         raise HTTPException(403, "Only the listing owner can view private policy limits.")
 
     with store._lock:
@@ -300,6 +300,8 @@ def save_service_policy(service_id: int, body: PolicySaveIn, request: Request):
 def set_policy_status(service_id: int, action: Literal["enable", "suspend", "revoke"], request: Request):
     _ensure_policy_table()
     user = _need_user(request)
+    if _role_of(user["id"]) != "freelancer":
+        raise HTTPException(403, "Only freelancer accounts can manage AI policies.")
     svc = ms.get_service(service_id)
     if not svc or svc["freelancer_id"] != user["id"]:
         raise HTTPException(403, "Only the listing owner can manage this AI policy.")
@@ -542,23 +544,34 @@ async def stream_v2_negotiation(neg_id: str, request: Request):
 
     async def gen():
         last_sig = None
-        for _ in range(180):
+        for idx in range(1200):
             if await request.is_disconnected():
                 break
             row = eng.get_session_row(neg_id)
             if not row:
                 break
             view = eng.public_view(neg_id, user["id"])
-            sig = (view["status"], view["paused"], len(view["turns"]), len(view["activities"]), bool(view["pending_approval"]))
+            sig = (
+                view["status"],
+                view["paused"],
+                len(view["turns"]),
+                len(view["activities"]),
+                (view["pending_approval"] or {}).get("approval_id"),
+                tuple(sorted((view.get("approvals") or {}).items())),
+                view.get("project_id"),
+                row["updated"],
+            )
             if sig != last_sig:
                 last_sig = sig
                 if view["status"] in ("PROPOSAL_READY", "NO_DEAL"):
                     _persist_v2_artifacts(neg_id)
                     view["why_trunego"] = build_why_trunego(json.loads(row["client_brief_json"]), view.get("proposal"), row["service_id"])
                 yield f"data: {json.dumps(view, ensure_ascii=False, default=str)}\n\n"
-            if view["status"] in ("PROPOSAL_READY", "NO_DEAL", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER", "CANCELLED", "AGREEMENT_GENERATED", "PROJECT_CONFIRMED"):
+            elif idx > 0 and idx % 30 == 0:
+                yield ": keepalive\n\n"
+            if view["status"] in ("PROPOSAL_READY", "NO_DEAL", "CANCELLED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"):
                 break
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.45 if view["status"] in eng.WAITING_STATES else 0.35)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
@@ -596,6 +609,7 @@ def submit_human_decision(neg_id: str, body: HumanDecisionIn, request: Request):
             new_amount=body.new_amount,
             new_min_units=body.new_min_units,
             pace_s=0.0 if body.sync else config.TURN_PACE_SECONDS,
+            run_sync=body.sync,
         )
     except PermissionError as e:
         raise HTTPException(403, str(e))
@@ -624,6 +638,8 @@ def resume_v2(neg_id: str, request: Request, sync: bool = False):
     row = _session_for_participant(neg_id, user["id"])
     if row["paused_by"] and row["paused_by"] != user["id"]:
         raise HTTPException(403, "Only the participant who paused can resume.")
+    if row["status"] in eng.WAITING_STATES or row["status"] in eng.TERMINAL_STATES:
+        return eng.public_view(neg_id, user["id"])
     try:
         with store._lock:
             store._db().execute("UPDATE trunego_sessions SET paused=0, paused_by=NULL, updated=? WHERE neg_id=?", (time.time(), neg_id))
@@ -666,7 +682,7 @@ def approve_v2_deal(neg_id: str, body: V2DealApproveIn, request: Request):
         state["outcome"] = "NO_DEAL"
         state["reason"] = "Proposal rejected before agreement generation."
         with store._lock:
-            store._db().execute("UPDATE trunego_sessions SET status='NO_DEAL', state_json=?, updated=? WHERE neg_id=?",
+            store._db().execute("UPDATE trunego_sessions SET status='NO_DEAL', pending_approval_json=NULL, state_json=?, updated=? WHERE neg_id=?",
                                 (json.dumps(state), time.time(), neg_id))
             store._db().commit()
         _persist_v2_artifacts(neg_id)
@@ -697,7 +713,7 @@ def approve_v2_deal(neg_id: str, body: V2DealApproveIn, request: Request):
                 raise HTTPException(409, "Freelancer capacity is already full for active confirmed projects.")
 
         db.execute(
-            "UPDATE trunego_sessions SET status=?, state_json=?, updated=? WHERE neg_id=?",
+            "UPDATE trunego_sessions SET status=?, pending_approval_json=NULL, state_json=?, updated=? WHERE neg_id=?",
             (new_status if approvals["client"] and approvals["freelancer"] else "PROPOSAL_READY", json.dumps(state), time.time(), neg_id),
         )
         db.commit()
@@ -755,7 +771,9 @@ class FreelancerExtractIn(BaseModel):
 
 @router.post("/freelancer/extract")
 def extract_freelancer_setup(body: FreelancerExtractIn, request: Request):
-    _need_user(request)
+    user = _need_user(request)
+    if _role_of(user["id"]) != "freelancer":
+        raise HTTPException(403, "Only freelancer accounts can configure service policies.")
     try:
         res = nl_parser.extract_freelancer_brief(body.text)
     except ValueError as e:
@@ -764,6 +782,7 @@ def extract_freelancer_setup(body: FreelancerExtractIn, request: Request):
 
 
 class FreelancerActivateIn(BaseModel):
+    service_id: Optional[int] = None
     title: str = Field(min_length=3, max_length=120)
     description: str = Field(min_length=5, max_length=1200)
     category: str = Field(default="web-dev", max_length=40)
@@ -783,7 +802,7 @@ class FreelancerActivateIn(BaseModel):
 
 @router.post("/freelancer/activate")
 def activate_freelancer_agent(body: FreelancerActivateIn, request: Request):
-    """Atomic 1-click Freelancer onboarding: creates public service AND confidential policy together."""
+    """Atomic 1-click Freelancer onboarding/update: creates or updates public service AND confidential policy together."""
     _ensure_policy_table()
     ms.init_schema()
     user = _need_user(request)
@@ -824,19 +843,46 @@ def activate_freelancer_agent(body: FreelancerActivateIn, request: Request):
 
     with store._lock:
         db = store._db()
+        target_sid = body.service_id
+        if target_sid is not None:
+            existing = db.execute("SELECT id, freelancer_id, active FROM services WHERE id=?", (target_sid,)).fetchone()
+            if not existing or not existing["active"]:
+                raise HTTPException(404, "Service not found.")
+            if existing["freelancer_id"] != user["id"]:
+                raise HTTPException(403, "Only the listing owner can update this service.")
+        else:
+            dup = db.execute(
+                "SELECT id FROM services WHERE freelancer_id=? AND active=1 AND LOWER(TRIM(title))=LOWER(TRIM(?)) LIMIT 1",
+                (user["id"], safe_title),
+            ).fetchone()
+            if dup:
+                target_sid = dup["id"]
+
         try:
             db.execute("BEGIN")
-            cur = db.execute(
-                "INSERT INTO services (freelancer_id, title, category, description, base_price, "
-                "delivery_days, revisions, support_days, deliverables, thumbnail_url, created, updated) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    user["id"], safe_title, cat, safe_desc, float(body.listed_price),
-                    body.delivery_days, body.revisions, body.support_days,
-                    json.dumps(body.deliverables), "", now, now,
-                ),
-            )
-            sid = cur.lastrowid
+            if target_sid is not None:
+                db.execute(
+                    "UPDATE services SET title=?, category=?, description=?, base_price=?, "
+                    "delivery_days=?, revisions=?, support_days=?, deliverables=?, updated=? WHERE id=? AND freelancer_id=?",
+                    (
+                        safe_title, cat, safe_desc, float(body.listed_price),
+                        body.delivery_days, body.revisions, body.support_days,
+                        json.dumps(body.deliverables), now, target_sid, user["id"],
+                    ),
+                )
+                sid = target_sid
+            else:
+                cur = db.execute(
+                    "INSERT INTO services (freelancer_id, title, category, description, base_price, "
+                    "delivery_days, revisions, support_days, deliverables, thumbnail_url, created, updated) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        user["id"], safe_title, cat, safe_desc, float(body.listed_price),
+                        body.delivery_days, body.revisions, body.support_days,
+                        json.dumps(body.deliverables), "", now, now,
+                    ),
+                )
+                sid = cur.lastrowid
             db.execute(
                 "INSERT OR REPLACE INTO trunego_saved_policies (service_id, owner_id, status, unit, policy_json, updated) "
                 "VALUES (?,?,?,?,?,?)",
@@ -853,7 +899,107 @@ def activate_freelancer_agent(body: FreelancerActivateIn, request: Request):
 
     rag.sync_fts_index()
     svc = ms.get_service(sid)
-    return {"ok": True, "service": svc, "policy_status": "active", "message": "Your AI agent is active."}
+    return {"ok": True, "service": svc, "policy_status": "active", "updated_existing": target_sid is not None, "message": "Your AI agent is active."}
+
+
+@router.get("/freelancer/summary")
+def freelancer_dashboard_summary(request: Request):
+    """Authoritative server-side returning-freelancer summary backed strictly by real database rows."""
+    _ensure_policy_table()
+    ms.init_schema()
+    user = _need_user(request)
+    if _role_of(user["id"]) != "freelancer":
+        raise HTTPException(403, "Only freelancer accounts can view the freelancer agent dashboard.")
+
+    my_services = ms.list_services(freelancer_id=user["id"])
+    with store._lock:
+        db = store._db()
+        saved_map = {
+            r["service_id"]: dict(r)
+            for r in db.execute("SELECT * FROM trunego_saved_policies WHERE owner_id=?", (user["id"],)).fetchall()
+        }
+        active_map = {
+            r["service"]: dict(r)
+            for r in db.execute("SELECT service, unit, body FROM tn_policies WHERE owner=?", (user["id"],)).fetchall()
+        }
+        v2_rows = db.execute(
+            "SELECT * FROM trunego_sessions WHERE freelancer_id=? ORDER BY updated DESC LIMIT 50",
+            (user["id"],),
+        ).fetchall()
+
+    enriched_services = []
+    any_active = False
+    any_suspended = False
+    for s in my_services:
+        saved = saved_map.get(s["id"])
+        active_row = active_map.get(s["id"])
+        pol = json.loads(saved["policy_json"]) if saved else (json.loads(active_row["body"]) if active_row else None)
+        status = (
+            "active" if active_row else
+            (saved["status"] if saved else "disabled")
+        )
+        if status == "active":
+            any_active = True
+        elif status == "suspended":
+            any_suspended = True
+        enriched_services.append({
+            **s,
+            "policy_status": status,
+            "enabled": bool(active_row),
+            "policy": pol,
+        })
+
+    negotiations = []
+    active_neg_count = 0
+    pending_hil_count = 0
+    proposed_count = 0
+    for r in v2_rows:
+        d = dict(r)
+        st = json.loads(d["state_json"])
+        prop = st.get("proposal")
+        if d["status"] in ("CREATED", "VALIDATING", "NEGOTIATING", "RESUMING"):
+            active_neg_count += 1
+        elif d["status"] == "WAITING_FOR_FREELANCER":
+            pending_hil_count += 1
+        elif d["status"] in ("PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING"):
+            proposed_count += 1
+        negotiations.append({
+            "neg_id": d["neg_id"],
+            "service_id": d["service_id"],
+            "project_id": d.get("project_id"),
+            "service_title": st.get("service_title"),
+            "client_name": st.get("client_name"),
+            "freelancer_name": st.get("freelancer_name"),
+            "your_role": "freelancer",
+            "mode": d["mode"],
+            "status": d["status"],
+            "paused": bool(d["paused"]),
+            "round": d["round"],
+            "max_rounds": d["max_rounds"],
+            "provider_used": d["provider_used"],
+            "proposed_price": prop["price"] if prop else None,
+            "updated": d["updated"],
+        })
+
+    all_projects = [p for p in ms.list_projects_for_user(user["id"]) if p["freelancer_id"] == user["id"]]
+    confirmed_count = sum(1 for p in all_projects if p["status"] == "project_confirmed")
+    if not proposed_count:
+        proposed_count = sum(1 for p in all_projects if p["status"] in ("deal_approved", "agreement_generated", "agreement_signed", "payment_pending"))
+
+    agent_status = "active" if any_active else ("suspended" if any_suspended else ("disabled" if enriched_services else "none"))
+    return {
+        "agent_status": agent_status,
+        "counts": {
+            "published_services": len(enriched_services),
+            "active_negotiations": active_neg_count,
+            "pending_approvals": pending_hil_count,
+            "proposed_agreements": proposed_count,
+            "confirmed_projects": confirmed_count,
+        },
+        "services": enriched_services,
+        "negotiations": negotiations,
+        "projects": all_projects,
+    }
 
 
 class AutoNegotiateIn(BaseModel):

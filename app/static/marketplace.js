@@ -17,13 +17,19 @@ $("themeToggle").onclick = () => {
   applyTheme(next);
 };
 
+const V2_TERMINAL_STATUSES = new Set([
+  "PROPOSAL_READY", "NO_DEAL", "CANCELLED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED",
+]);
+
 let STATE = {
   user: null,
   profile: null,
+  authResolved: false,
   categories: [],
   activeCat: "",
   currentProject: null,
   currentNegId: null,
+  currentNegStatus: null,
   lastAlternatives: [],
   lastSuitableCount: 1,
   pendingAutoInstruction: null,
@@ -33,6 +39,14 @@ let STATE = {
   projPollTimer: null,
   v2EventSource: null,
   v2PollTimer: null,
+  v2ReconnectTimer: null,
+  v2StreamGen: 0,
+  hilSubmitting: false,
+  hilSubmittingNegId: null,
+  hilSubmittingApprovalId: null,
+  simInlineNotice: null,
+  flSummary: null,
+  handlingPopState: false,
   signingUp: false,
   razorpayConfigured: false,
 };
@@ -55,13 +69,16 @@ async function api(url, opts = {}) {
   return data;
 }
 
-function notify(msg) {
+function notify(msg, kind = "ok") {
   const el = $("notifToast");
   if (!el) return;
   el.textContent = msg;
-  el.classList.remove("hidden");
+  el.classList.remove("hidden", "err", "warn", "info");
+  if (kind === "error" || kind === "err") el.classList.add("err");
+  else if (kind === "warn") el.classList.add("warn");
+  else if (kind === "info") el.classList.add("info");
   clearTimeout(STATE.notifTimer);
-  STATE.notifTimer = setTimeout(() => el.classList.add("hidden"), 4500);
+  STATE.notifTimer = setTimeout(() => el.classList.add("hidden"), 4800);
 }
 
 $("closeArtifactsDlg").onclick = () => $("artifactsDialog").close();
@@ -92,22 +109,96 @@ async function openArtifactsModal(negId) {
     `).join("");
     $("artifactsDialog").showModal();
   } catch (e) {
-    alert(e.message);
+    notify(e.message, "error");
   }
 }
 
-function showView(name) {
+const ALL_VIEWS = [
+  "viewLoading", "viewGuestHome", "viewBrowse", "viewService", "viewSimulator",
+  "viewOneToMany", "viewNotifications", "viewProject", "viewClientDash", "viewFreelancerDash",
+];
+const CLIENT_ONLY_VIEWS = new Set(["viewBrowse", "viewOneToMany", "viewClientDash"]);
+const FREELANCER_ONLY_VIEWS = new Set(["viewFreelancerDash"]);
+const AUTH_ONLY_VIEWS = new Set(["viewSimulator", "viewNotifications", "viewProject"]);
+
+function isViewAllowedForRole(name) {
+  if (!STATE.authResolved) return name === "viewLoading";
+  const role = STATE.user ? (STATE.profile?.role || "client") : "guest";
+  if (CLIENT_ONLY_VIEWS.has(name)) return role === "client";
+  if (FREELANCER_ONLY_VIEWS.has(name)) return role === "freelancer";
+  if (AUTH_ONLY_VIEWS.has(name)) return Boolean(STATE.user);
+  return true;
+}
+
+function showView(name, opts = {}) {
+  const { push = true, navKey = null } = opts;
+  if (STATE.authResolved && !isViewAllowedForRole(name)) {
+    return openRoleHome({ push: false });
+  }
   stopPolling();
-  ["viewBrowse", "viewService", "viewSimulator", "viewOneToMany", "viewNotifications", "viewProject", "viewClientDash", "viewFreelancerDash"].forEach((v) => {
+  ALL_VIEWS.forEach((v) => {
     const el = $(v);
     if (el) el.classList.toggle("hidden", v !== name);
   });
+  const activeKey = navKey || (
+    name === "viewBrowse" || name === "viewGuestHome" ? "home" :
+    name === "viewClientDash" ? "clientDash" :
+    name === "viewFreelancerDash" ? "freelancerDash" :
+    name === "viewNotifications" ? "notifications" : ""
+  );
   document.querySelectorAll(".nav button[data-view]").forEach((b) => {
-    b.classList.toggle("active", ("view" + b.dataset.view[0].toUpperCase() + b.dataset.view.slice(1)) === name);
+    b.classList.toggle("active", b.dataset.view === activeKey);
   });
+  if (push && !STATE.handlingPopState && window.history?.pushState) {
+    try {
+      const targetUrl = location.pathname + location.search + (name === "viewGuestHome" ? "" : `#${activeKey || name}`);
+      window.history.pushState({ view: name, navKey: activeKey }, "", targetUrl);
+    } catch { /* ignore */ }
+  }
+}
+
+function openRoleHome(opts = {}) {
+  const { push = true } = opts;
+  if (!STATE.user) {
+    return showView("viewGuestHome", { push, navKey: "home" });
+  }
+  if (STATE.profile?.role === "freelancer") {
+    return loadFreelancerDashboard({ push, navKey: "home" });
+  }
+  showView("viewBrowse", { push, navKey: "home" });
+  setTriStep(1);
+  loadServices();
+}
+
+function routeAfterAuth(opts = {}) {
+  const { push = false } = opts;
+  const params = new URLSearchParams(location.search);
+  const pid = params.get("project");
+  const nid = params.get("neg");
+  if (nid) {
+    if (STATE.user) return openV2Simulation(nid);
+    showView("viewGuestHome", { push, navKey: "home" });
+    return openAuth(false);
+  }
+  if (pid) {
+    if (STATE.user) return openProject(Number(pid));
+    showView("viewGuestHome", { push, navKey: "home" });
+    return openAuth(false);
+  }
+  if (STATE.pendingAutoInstruction && STATE.user && STATE.profile?.role === "client") {
+    const instr = STATE.pendingAutoInstruction;
+    STATE.pendingAutoInstruction = null;
+    showView("viewBrowse", { push, navKey: "home" });
+    setTriStep(1);
+    if ($("homeNlInput")) $("homeNlInput").value = instr;
+    $("homeGoBtn")?.click();
+    return;
+  }
+  return openRoleHome({ push });
 }
 
 function stopPolling() {
+  STATE.v2StreamGen += 1;
   if (STATE.pollTimer) {
     clearInterval(STATE.pollTimer);
     STATE.pollTimer = null;
@@ -124,6 +215,10 @@ function stopPolling() {
     clearInterval(STATE.v2PollTimer);
     STATE.v2PollTimer = null;
   }
+  if (STATE.v2ReconnectTimer) {
+    clearTimeout(STATE.v2ReconnectTimer);
+    STATE.v2ReconnectTimer = null;
+  }
 }
 
 function setTriStep(stepNum) {
@@ -138,16 +233,23 @@ function applyRoleUI() {
   const role = STATE.user ? (STATE.profile?.role || "client") : "guest";
   $("navClient").classList.toggle("hidden", role !== "client");
   $("navFreelancer").classList.toggle("hidden", role !== "freelancer");
+  if ($("navIncomingNegs")) $("navIncomingNegs").classList.toggle("hidden", role !== "freelancer");
   if ($("navHomeBtn")) $("navHomeBtn").classList.toggle("hidden", !STATE.user);
   if ($("navNotifs")) $("navNotifs").classList.toggle("hidden", !STATE.user);
-  if ($("heroCompareBtn")) $("heroCompareBtn").classList.toggle("hidden", role === "freelancer");
-  $("heroPublish").classList.toggle("hidden", role === "client");
+  if ($("heroCompareBtn")) $("heroCompareBtn").classList.toggle("hidden", role !== "client");
+  if ($("heroPublish")) $("heroPublish").classList.toggle("hidden", role !== "freelancer");
+  if ($("navBrowseOpt")) $("navBrowseOpt").classList.toggle("hidden", role === "freelancer");
+
+  if (!STATE.authResolved) return;
   if (role === "client" && !$("viewFreelancerDash").classList.contains("hidden")) {
     notify("Redirected to Client Dashboard.");
     loadClientDashboard();
-  } else if (role === "freelancer" && !$("viewClientDash").classList.contains("hidden")) {
+  } else if (role === "freelancer" && (!$("viewClientDash").classList.contains("hidden") || !$("viewBrowse").classList.contains("hidden") || !$("viewOneToMany").classList.contains("hidden"))) {
     notify("Redirected to Freelancer Dashboard.");
     loadFreelancerDashboard();
+  } else if (role === "guest") {
+    const activeForbidden = ALL_VIEWS.some((v) => (CLIENT_ONLY_VIEWS.has(v) || FREELANCER_ONLY_VIEWS.has(v) || AUTH_ONLY_VIEWS.has(v)) && $(v) && !$(v).classList.contains("hidden"));
+    if (activeForbidden) showView("viewGuestHome", { push: false });
   }
 }
 
@@ -163,6 +265,7 @@ async function refreshMe() {
   const data = await api("/api/marketplace/me");
   STATE.user = data.user;
   STATE.profile = data.profile;
+  STATE.authResolved = true;
   const btn = $("authStatusBtn");
   const av = $("navAvatar");
   if (STATE.user) {
@@ -220,20 +323,11 @@ $("dlgSubmit").onclick = async () => {
     }
     $("dlgPass").value = "";
     STATE.currentProject = null;
+    STATE.flSummary = null;
     stopPolling();
     await refreshMe();
-    await loadServices();
     $("authDialog").close();
-    const pid = new URLSearchParams(location.search).get("project");
-    if (pid) openProject(Number(pid));
-    else if (STATE.pendingAutoInstruction && STATE.profile?.role === "client") {
-      const instr = STATE.pendingAutoInstruction;
-      STATE.pendingAutoInstruction = null;
-      $("homeNlInput").value = instr;
-      $("homeGoBtn")?.click();
-    } else if (STATE.profile?.role === "freelancer") {
-      loadFreelancerDashboard();
-    }
+    await routeAfterAuth({ push: true });
   } catch (e) {
     $("dlgErr").textContent = e.message;
   }
@@ -243,9 +337,10 @@ $("saveRoleBtn").onclick = async () => {
   $("dlgErr").textContent = "";
   try {
     await api("/api/marketplace/profile", { body: { role: $("switchRoleSelect").value } });
+    STATE.flSummary = null;
     await refreshMe();
-    await loadServices();
     $("authDialog").close();
+    await openRoleHome({ push: true });
   } catch (e) {
     $("dlgErr").textContent = e.message;
   }
@@ -254,11 +349,12 @@ $("saveRoleBtn").onclick = async () => {
 $("dlgLogoutBtn").onclick = async () => {
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   STATE.currentProject = null;
+  STATE.currentNegId = null;
+  STATE.flSummary = null;
   stopPolling();
   await refreshMe();
-  await loadServices();
   $("authDialog").close();
-  showView("viewBrowse");
+  showView("viewGuestHome", { push: true, navKey: "home" });
 };
 
 // ------------------------------------------------------------ Browse Services ---
@@ -342,7 +438,7 @@ async function openServiceDetail(serviceId) {
 async function startNegotiation(serviceId, mode = "one_to_one") {
   if (!STATE.user) return openAuth(true);
   if (STATE.profile?.role !== "client") {
-    alert("Switch your role to Client in Account & Role to initiate a negotiation.");
+    notify("Switch your role to Client in Account & Role to initiate a negotiation.", "warn");
     return openAuth(false);
   }
   STATE.v2BriefServiceId = serviceId;
@@ -370,7 +466,7 @@ async function startNegotiation(serviceId, mode = "one_to_one") {
           showView("viewProject");
           renderProject(res.project);
           notify(`Negotiation room ${res.room_code} created. Invite the freelancer to join!`);
-        } catch (err) { alert(err.message); }
+        } catch (err) { notify(err.message, "error"); }
       };
     } catch { /* fallback defaults */ }
   } else {
@@ -466,6 +562,7 @@ function renderWhyTruNegoHtml(why) {
 
 function renderV2Simulator(view) {
   STATE.currentNegId = view.neg_id;
+  STATE.currentNegStatus = view.status;
   setTriStep(
     ["PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"].includes(view.status)
       ? 3
@@ -483,9 +580,10 @@ function renderV2Simulator(view) {
   $("simElapsedBadge").textContent = `${elapsedS}${typeof elapsedS === "string" && elapsedS === "Live" ? "" : "s"}`;
   $("simProviderBadge").textContent = `AI: ${view.provider_used}`;
 
-  const terminal = ["PROPOSAL_READY", "NO_DEAL", "CANCELLED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"].includes(view.status);
-  $("simPauseBtn").classList.toggle("hidden", terminal || view.paused);
-  $("simResumeBtn").classList.toggle("hidden", terminal || !view.paused);
+  const terminal = V2_TERMINAL_STATUSES.has(view.status);
+  const waitingHil = view.status === "WAITING_FOR_CLIENT" || view.status === "WAITING_FOR_FREELANCER";
+  $("simPauseBtn").classList.toggle("hidden", terminal || waitingHil || view.paused);
+  $("simResumeBtn").classList.toggle("hidden", terminal || waitingHil || !view.paused);
   $("simStopBtn").classList.toggle("hidden", terminal);
 
   const lastClient = [...(view.turns || [])].reverse().find((t) => t.role === "client");
@@ -515,42 +613,181 @@ function renderV2Simulator(view) {
   $("simGapBadge").textContent = gap == null ? "Packages differ" : `Comparable gap: ${inr(gap)}`;
   $("simGraphWrap").innerHTML = renderConvergenceSvg(view);
 
-  const pend = view.pending_approval;
+  const awaitingMyDecision =
+    (view.status === "WAITING_FOR_CLIENT" && view.viewer_role === "client") ||
+    (view.status === "WAITING_FOR_FREELANCER" && view.viewer_role === "freelancer");
+  const pend = (
+    awaitingMyDecision
+    && view.pending_approval
+    && view.pending_approval.for_role === view.viewer_role
+  ) ? view.pending_approval : null;
+
+  if (!pend || (STATE.hilSubmitting && (STATE.hilSubmittingNegId !== view.neg_id || STATE.hilSubmittingApprovalId !== pend.approval_id))) {
+    if (!pend) {
+      STATE.hilSubmitting = false;
+      STATE.hilSubmittingNegId = null;
+      STATE.hilSubmittingApprovalId = null;
+    }
+  }
+  if (STATE.simInlineNotice && STATE.simInlineNotice.negId === view.neg_id && (terminal || awaitingMyDecision)) {
+    if (terminal && view.status !== "NO_DEAL" && view.status !== "PROPOSAL_READY") {
+      STATE.simInlineNotice = null;
+    }
+  }
+
+  const inlineEl = $("simInlineStatus");
+  if (inlineEl) {
+    let noticeText = "";
+    let noticeKind = "";
+    if (STATE.simInlineNotice && STATE.simInlineNotice.negId === view.neg_id) {
+      noticeText = STATE.simInlineNotice.text;
+      noticeKind = STATE.simInlineNotice.kind || "";
+      if (view.status === "NEGOTIATING" || view.status === "PROPOSAL_READY") {
+        STATE.simInlineNotice = null;
+      }
+    } else if (view.status === "WAITING_FOR_CLIENT" && view.viewer_role !== "client") {
+      noticeText = "Waiting for the client's human-in-the-loop decision before negotiation can resume.";
+    } else if (view.status === "WAITING_FOR_FREELANCER" && view.viewer_role !== "freelancer") {
+      noticeText = "Waiting for the freelancer's authorization decision before negotiation can resume.";
+    } else if (view.status === "RESUMING") {
+      noticeText = "Owner decision recorded — resuming autonomous negotiation...";
+    }
+    if (noticeText) {
+      inlineEl.textContent = noticeText;
+      inlineEl.className = `sim-inline-status${noticeKind ? ` ${noticeKind}` : ""}`;
+      inlineEl.classList.remove("hidden");
+    } else {
+      inlineEl.textContent = "";
+      inlineEl.classList.add("hidden");
+    }
+  }
+
+  const hilBox = $("simHilBox");
   if (pend) {
-    $("simHilBox").classList.remove("hidden");
+    hilBox.classList.remove("hidden");
     const isClientHil = pend.for_role === "client";
-    $("simHilBox").innerHTML = `
-      <strong>${esc(pend.title)}</strong>
-      <p style="margin:6px 0 10px;">${esc(pend.message)}</p>
-      <div class="row">
-        ${isClientHil ? `
-          <input id="hilNewBudget" type="number" value="${esc(pend.offer_price || "")}" style="width:140px; margin:0;" aria-label="New budget">
-          <button type="button" class="pill primary" id="hilIncreaseBtn">Increase Budget</button>
-          <button type="button" class="pill" id="hilScopeBtn">Adjust Optional Scope</button>
-        ` : `
-          <input id="hilNewFloor" type="number" value="${esc(Math.max(500, (pend.offer_price || 15000) - 1000))}" style="width:140px; margin:0;" aria-label="New floor">
-          <button type="button" class="pill primary" id="hilFloorBtn">Revise Minimum Fee</button>
-        `}
-        <button type="button" class="pill" id="hilKeepBtn">Keep My Current Limit</button>
-        <button type="button" class="pill danger" id="hilWalkBtn">Walk Away</button>
-      </div>
-    `;
-    const sendHil = async (decision, extra = {}) => {
-      try {
-        const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/decision`, {
-          body: { approval_id: pend.approval_id, decision, ...extra, sync: false },
-        });
-        renderV2Simulator(updated);
-        startV2Stream(view.neg_id);
-      } catch (e) { alert(e.message); }
-    };
-    if ($("hilIncreaseBtn")) $("hilIncreaseBtn").onclick = () => sendHil("increase_budget", { new_amount: Number($("hilNewBudget").value) });
-    if ($("hilScopeBtn")) $("hilScopeBtn").onclick = () => sendHil("adjust_scope");
-    if ($("hilFloorBtn")) $("hilFloorBtn").onclick = () => sendHil("revise_floor", { new_amount: Number($("hilNewFloor").value) });
-    if ($("hilKeepBtn")) $("hilKeepBtn").onclick = () => sendHil("keep_limit");
-    if ($("hilWalkBtn")) $("hilWalkBtn").onclick = () => sendHil("walk_away");
+    const isSubmittingThis = STATE.hilSubmitting && STATE.hilSubmittingNegId === view.neg_id && STATE.hilSubmittingApprovalId === pend.approval_id;
+    const sameCard = hilBox.dataset.approvalId === pend.approval_id && hilBox.dataset.negId === view.neg_id;
+
+    if (!sameCard) {
+      hilBox.dataset.approvalId = pend.approval_id;
+      hilBox.dataset.negId = view.neg_id;
+      hilBox.innerHTML = `
+        <strong>${esc(pend.title)}</strong>
+        <p style="margin:6px 0 10px;">${esc(pend.message)}</p>
+        <div class="row">
+          ${isClientHil ? `
+            <input id="hilNewBudget" type="number" value="${esc(pend.offer_price || "")}" style="width:140px; margin:0;" aria-label="New budget">
+            <button type="button" class="pill primary" id="hilIncreaseBtn">Increase Budget</button>
+            <button type="button" class="pill" id="hilScopeBtn">Adjust Optional Scope</button>
+          ` : `
+            <input id="hilNewFloor" type="number" value="${esc(Math.max(500, (pend.offer_price || 15000) - 1000))}" style="width:140px; margin:0;" aria-label="New floor">
+            <button type="button" class="pill primary" id="hilFloorBtn">Revise Minimum Fee</button>
+          `}
+          <button type="button" class="pill" id="hilKeepBtn">Keep My Current Limit</button>
+          <button type="button" class="pill danger" id="hilWalkBtn">Walk Away</button>
+        </div>
+        <div id="hilActionStatus" class="sim-hil-status hidden" role="status" aria-live="polite"></div>
+      `;
+
+      const setHilBusy = (busy, statusMsg = "", isError = false) => {
+        hilBox.querySelectorAll("button, input").forEach((el) => { el.disabled = busy; });
+        const stEl = $("hilActionStatus");
+        if (stEl) {
+          if (statusMsg) {
+            stEl.textContent = statusMsg;
+            stEl.className = `sim-hil-status${isError ? " error" : ""}`;
+            stEl.classList.remove("hidden");
+          } else {
+            stEl.textContent = "";
+            stEl.classList.add("hidden");
+          }
+        }
+      };
+
+      const sendHil = async (decision, extra = {}) => {
+        if (STATE.hilSubmitting) return;
+        if (decision === "increase_budget") {
+          const amt = Number(extra.new_amount);
+          if (!Number.isFinite(amt) || amt < 500) {
+            setHilBusy(false, "Enter a valid new budget amount (at least ₹500).", true);
+            return;
+          }
+        }
+        if (decision === "revise_floor") {
+          const amt = Number(extra.new_amount);
+          if (!Number.isFinite(amt) || amt < 500) {
+            setHilBusy(false, "Enter a valid revised minimum fee (at least ₹500).", true);
+            return;
+          }
+        }
+
+        STATE.hilSubmitting = true;
+        STATE.hilSubmittingNegId = view.neg_id;
+        STATE.hilSubmittingApprovalId = pend.approval_id;
+        setHilBusy(true, "Processing your decision...", false);
+
+        try {
+          const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/decision`, {
+            body: { approval_id: pend.approval_id, decision, ...extra, sync: false },
+          });
+          STATE.hilSubmitting = false;
+          STATE.hilSubmittingNegId = null;
+          STATE.hilSubmittingApprovalId = null;
+          if (STATE.currentNegId !== view.neg_id) return;
+          STATE.simInlineNotice = updated.status === "RESUMING"
+            ? { negId: updated.neg_id, text: "Decision saved — resuming autonomous negotiation...", kind: "info" }
+            : null;
+          renderV2Simulator(updated);
+          if (!V2_TERMINAL_STATUSES.has(updated.status)) {
+            startV2Stream(updated.neg_id);
+          }
+          refreshNotificationsBadge();
+        } catch (e) {
+          STATE.hilSubmitting = false;
+          STATE.hilSubmittingNegId = null;
+          STATE.hilSubmittingApprovalId = null;
+          if (e.status === 403 || e.status === 409) {
+            try {
+              const latest = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}`);
+              if (STATE.currentNegId !== view.neg_id) return;
+              const infoMsg = e.message || "This approval decision has already been processed. Showing latest negotiation state.";
+              STATE.simInlineNotice = { negId: view.neg_id, text: infoMsg, kind: "warn" };
+              renderV2Simulator(latest);
+              if (!V2_TERMINAL_STATUSES.has(latest.status)) {
+                startV2Stream(latest.neg_id);
+              }
+              notify(infoMsg, "warn");
+              refreshNotificationsBadge();
+              return;
+            } catch { /* fall through to inline error */ }
+          }
+          setHilBusy(false, e.message || "Could not process decision.", true);
+          notify(e.message || "Could not process decision.", "error");
+        }
+      };
+
+      if ($("hilIncreaseBtn")) $("hilIncreaseBtn").onclick = () => sendHil("increase_budget", { new_amount: Number($("hilNewBudget").value) });
+      if ($("hilScopeBtn")) $("hilScopeBtn").onclick = () => sendHil("adjust_scope");
+      if ($("hilFloorBtn")) $("hilFloorBtn").onclick = () => sendHil("revise_floor", { new_amount: Number($("hilNewFloor").value) });
+      if ($("hilKeepBtn")) $("hilKeepBtn").onclick = () => sendHil("keep_limit");
+      if ($("hilWalkBtn")) $("hilWalkBtn").onclick = () => sendHil("walk_away");
+    }
+
+    if (isSubmittingThis) {
+      hilBox.querySelectorAll("button, input").forEach((el) => { el.disabled = true; });
+      const stEl = $("hilActionStatus");
+      if (stEl) {
+        stEl.textContent = "Processing your decision...";
+        stEl.className = "sim-hil-status";
+        stEl.classList.remove("hidden");
+      }
+    }
   } else {
-    $("simHilBox").classList.add("hidden");
+    hilBox.dataset.approvalId = "";
+    hilBox.dataset.negId = "";
+    hilBox.innerHTML = "";
+    hilBox.classList.add("hidden");
   }
 
   $("simEvidenceBtns").innerHTML = `
@@ -690,24 +927,52 @@ function renderOneToManyModal(comparison, recNegId) {
 
 function startV2Stream(negId) {
   stopPolling();
-  const terminal = (s) => ["PROPOSAL_READY", "NO_DEAL", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER", "CANCELLED", "AGREEMENT_GENERATED", "PROJECT_CONFIRMED"].includes(s);
+  const gen = STATE.v2StreamGen;
+  const terminal = (s) => V2_TERMINAL_STATUSES.has(s);
   if (window.EventSource) {
     const es = new EventSource(`/api/v2/negotiations/${encodeURIComponent(negId)}/events`);
     STATE.v2EventSource = es;
     es.onmessage = (ev) => {
+      if (gen !== STATE.v2StreamGen || STATE.currentNegId !== negId) {
+        es.close();
+        return;
+      }
       try {
         const view = JSON.parse(ev.data);
+        if (view.neg_id !== negId || STATE.currentNegId !== negId) return;
         renderV2Simulator(view);
-        if (terminal(view.status)) es.close();
+        refreshNotificationsBadge();
+        if (terminal(view.status)) {
+          es.close();
+          if (STATE.v2EventSource === es) STATE.v2EventSource = null;
+        }
       } catch { /* ignore */ }
     };
     es.onerror = () => {
       es.close();
+      if (STATE.v2EventSource === es) STATE.v2EventSource = null;
+      if (gen !== STATE.v2StreamGen || STATE.currentNegId !== negId) return;
+      if (terminal(STATE.currentNegStatus)) return;
+      if ($("viewSimulator")?.classList.contains("hidden")) return;
+      STATE.v2ReconnectTimer = setTimeout(async () => {
+        if (gen !== STATE.v2StreamGen || STATE.currentNegId !== negId || $("viewSimulator")?.classList.contains("hidden")) return;
+        try {
+          const fresh = await api(`/api/v2/negotiations/${encodeURIComponent(negId)}`);
+          if (gen !== STATE.v2StreamGen || STATE.currentNegId !== negId) return;
+          renderV2Simulator(fresh);
+          if (!terminal(fresh.status)) startV2Stream(negId);
+        } catch { /* ignore */ }
+      }, 1200);
     };
   } else {
     STATE.v2PollTimer = setInterval(async () => {
+      if (gen !== STATE.v2StreamGen || STATE.currentNegId !== negId) {
+        stopPolling();
+        return;
+      }
       try {
         const view = await api(`/api/v2/negotiations/${encodeURIComponent(negId)}`);
+        if (gen !== STATE.v2StreamGen || STATE.currentNegId !== negId) return;
         renderV2Simulator(view);
         if (terminal(view.status)) stopPolling();
       } catch { stopPolling(); }
@@ -716,10 +981,16 @@ function startV2Stream(negId) {
 }
 
 async function openV2Simulation(negId) {
+  STATE.currentNegId = negId;
+  STATE.hilSubmitting = false;
+  STATE.hilSubmittingNegId = null;
+  STATE.hilSubmittingApprovalId = null;
+  STATE.simInlineNotice = null;
   showView("viewSimulator");
   const view = await api(`/api/v2/negotiations/${encodeURIComponent(negId)}`);
+  if (STATE.currentNegId !== negId) return;
   renderV2Simulator(view);
-  if (!["PROPOSAL_READY", "NO_DEAL", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER", "CANCELLED"].includes(view.status)) {
+  if (!V2_TERMINAL_STATUSES.has(view.status)) {
     startV2Stream(negId);
   }
 }
@@ -871,7 +1142,7 @@ async function openProject(projectId) {
     showView("viewProject");
     renderProject(p);
   } catch (e) {
-    alert(e.message);
+    notify(e.message, "error");
   }
 }
 
@@ -1473,77 +1744,150 @@ async function loadClientDashboard() {
   });
 }
 
-async function loadFreelancerDashboard() {
+function populateFreelancerForm(svc = null) {
+  if ($("sEditingServiceId")) $("sEditingServiceId").value = svc ? String(svc.id) : "";
+  if ($("flNlInput")) $("flNlInput").value = "";
+  if ($("flClarify")) $("flClarify").textContent = "";
+  if ($("svcMsg")) $("svcMsg").textContent = "";
+  if ($("flActivateLabel")) $("flActivateLabel").textContent = svc ? "Save Agent Preferences" : "Activate My AI Agent";
+  if ($("flCancelEditBtn")) $("flCancelEditBtn").classList.toggle("hidden", !(STATE.flSummary?.services?.length));
+  if (!svc) {
+    $("serviceForm").reset();
+    return;
+  }
+  const pol = svc.policy || {};
+  $("sTitle").value = svc.title || "";
+  $("sPrice").value = pol.quote || Math.round(svc.base_price) || "";
+  $("sFloor").value = pol.floor || "";
+  $("sDays").value = pol.days || svc.delivery_days || 10;
+  if ($("sDesc")) $("sDesc").value = svc.description || "";
+  if ($("sCat")) $("sCat").value = svc.category || "web-dev";
+  if ($("sCapacity")) $("sCapacity").value = pol.capacity ?? 2;
+  if ($("sUnits")) $("sUnits").value = pol.units ?? 10;
+  if ($("sRevs")) $("sRevs").value = pol.revisions ?? svc.revisions ?? 2;
+  if ($("sSup")) $("sSup").value = pol.support ?? svc.support_days ?? 14;
+  if ($("sCredit")) $("sCredit").value = pol.credit ?? 1000;
+  if ($("sExtension")) $("sExtension").value = pol.extension ?? 500;
+  if ($("sStrat")) $("sStrat").value = pol.strategy_preference || "balanced";
+  if ($("sPayPref")) $("sPayPref").value = pol.payment_terms || "50% upfront, 50% on delivery";
+}
+
+function setFreelancerOnboardingOpen(open, svc = null) {
+  const wrap = $("flOnboardingWrap");
+  if (!wrap) return;
+  wrap.classList.toggle("hidden", !open);
+  if (open) {
+    populateFreelancerForm(svc);
+    if ($("flAdvBox")) $("flAdvBox").open = false;
+  }
+}
+
+async function loadFreelancerDashboard(opts = {}) {
+  const { focusInbox = false, showComposer = false, editServiceId = null, push = true, navKey = "freelancerDash" } = opts;
   if (!STATE.user) return openAuth(false);
   if (STATE.profile?.role !== "freelancer") {
     notify("Freelancer Dashboard is restricted to Freelancer accounts.");
     return loadClientDashboard();
   }
-  showView("viewFreelancerDash");
+  showView("viewFreelancerDash", { push, navKey });
   const prof = STATE.profile || {};
   $("pHeadline").value = prof.headline || "";
   $("pSkills").value = (prof.skills || []).join(", ");
   $("pRate").value = prof.hourly_rate || "";
   $("pBio").value = prof.bio || "";
 
-  const [{ services }, { projects }, v2Data] = await Promise.all([
-    api("/api/marketplace/services"),
-    api("/api/marketplace/projects"),
-    api("/api/v2/negotiations").catch(() => ({ negotiations: [] })),
-  ]);
-  const myServices = services.filter((s) => s.freelancer_id === STATE.user.id);
-  const policyStates = await Promise.all(
-    myServices.map((s) => api(`/api/v2/services/${s.id}/policy`).catch(() => ({ enabled: false, status: "disabled" })))
-  );
-  if ($("flActiveStatus")) {
-    const anyActive = policyStates.some((ps) => ps.enabled);
-    $("flActiveStatus").classList.toggle("hidden", !anyActive);
+  const summary = await api("/api/v2/freelancer/summary");
+  STATE.flSummary = summary;
+  const myServices = summary.services || [];
+  const counts = summary.counts || {};
+  const hasServices = myServices.length > 0;
+  const activeSvc = myServices.find((s) => s.enabled) || myServices[0] || null;
+
+  if ($("flReturningDash")) $("flReturningDash").classList.toggle("hidden", !hasServices);
+  if ($("flServicesPanel")) $("flServicesPanel").classList.toggle("hidden", !hasServices);
+  if ($("flStatServices")) $("flStatServices").textContent = String(counts.published_services ?? myServices.length);
+  if ($("flStatActiveNegs")) $("flStatActiveNegs").textContent = String(counts.active_negotiations ?? 0);
+  if ($("flStatPendingHil")) $("flStatPendingHil").textContent = String(counts.pending_approvals ?? 0);
+  if ($("flStatProposed")) $("flStatProposed").textContent = String(counts.proposed_agreements ?? 0);
+  if ($("flStatConfirmed")) $("flStatConfirmed").textContent = String(counts.confirmed_projects ?? 0);
+
+  const anyActive = summary.agent_status === "active";
+  if ($("flActiveStatus")) $("flActiveStatus").classList.toggle("hidden", !anyActive);
+  if ($("flAgentBadge")) {
+    const label = summary.agent_status === "active"
+      ? "AI Agent Active"
+      : (summary.agent_status === "suspended" ? "AI Agent Suspended" : "AI Agent Inactive");
+    $("flAgentBadge").textContent = label;
+    $("flAgentBadge").className = `badge ${anyActive ? "ok" : "warn"}`;
   }
+  if ($("flToggleAiBtn") && activeSvc) {
+    $("flToggleAiBtn").classList.remove("hidden");
+    $("flToggleAiBtn").textContent = anyActive ? "Suspend AI" : "Resume AI";
+    $("flToggleAiBtn").onclick = async () => {
+      try {
+        const action = anyActive ? "suspend" : "enable";
+        await api(`/api/v2/services/${activeSvc.id}/policy/status?action=${action}`, { method: "POST" });
+        notify(anyActive ? "AI Policy suspended (your settings are kept for 1-click resume)." : "AI Negotiation Policy enabled for this service!");
+        loadFreelancerDashboard({ push: false, navKey });
+      } catch (e) { notify(e.message, "error"); }
+    };
+  } else if ($("flToggleAiBtn")) {
+    $("flToggleAiBtn").classList.add("hidden");
+  }
+
+  if ($("flAddServiceBtn")) {
+    $("flAddServiceBtn").onclick = () => {
+      setFreelancerOnboardingOpen(true, null);
+      $("flOnboardingWrap")?.scrollIntoView({ behavior: "smooth" });
+    };
+  }
+  if ($("flEditPrefsBtn")) {
+    $("flEditPrefsBtn").onclick = () => {
+      if (!activeSvc) return;
+      setFreelancerOnboardingOpen(true, activeSvc);
+      $("flOnboardingWrap")?.scrollIntoView({ behavior: "smooth" });
+    };
+  }
+  if ($("flCancelEditBtn")) {
+    $("flCancelEditBtn").onclick = () => setFreelancerOnboardingOpen(false);
+  }
+
+  if (editServiceId) {
+    const targetSvc = myServices.find((s) => s.id === editServiceId) || activeSvc;
+    setFreelancerOnboardingOpen(true, targetSvc);
+  } else if (showComposer || !hasServices) {
+    setFreelancerOnboardingOpen(true, null);
+  } else {
+    setFreelancerOnboardingOpen(false);
+  }
+
   $("myServicesList").innerHTML = myServices.length
-    ? myServices.map((s, idx) => {
-      const ps = policyStates[idx] || {};
-      const badgeCls = ps.enabled ? "ok" : (ps.status === "suspended" ? "warn" : "");
+    ? myServices.map((s) => {
+      const badgeCls = s.enabled ? "ok" : (s.policy_status === "suspended" ? "warn" : "");
       return `
         <div class="panel">
           <div class="row" style="justify-content:space-between;">
             <strong>${esc(s.title)}</strong>
-            <span class="badge ${badgeCls}">${ps.enabled ? "AI Enabled" : esc(ps.status || "Disabled")}</span>
+            <span class="badge ${badgeCls}">${s.enabled ? "AI Active" : esc(s.policy_status || "Disabled")}</span>
           </div>
           <p class="hint">${esc(s.category_label)} · ${inr(s.base_price)} · ${s.delivery_days}d · ${s.revisions} rev · ${s.support_days}d support</p>
           <div class="row">
-            <button type="button" class="pill primary" data-enable-ai="${s.id}" data-price="${s.base_price}" data-days="${s.delivery_days}" data-revs="${s.revisions}" data-sup="${s.support_days}">${ps.enabled ? "Edit AI Policy" : "Enable AI Negotiation"}</button>
-            ${ps.enabled ? `<button type="button" class="pill" data-suspend-ai="${s.id}">Suspend</button>` : ""}
+            <button type="button" class="pill primary" data-edit-svc="${s.id}">Edit Agent Preferences</button>
+            ${s.enabled
+              ? `<button type="button" class="pill" data-suspend-ai="${s.id}">Suspend AI</button>`
+              : `<button type="button" class="pill" data-resume-ai="${s.id}">Resume AI</button>`}
             <button type="button" class="pill danger" data-revoke-ai="${s.id}">Revoke AI</button>
           </div>
         </div>`;
     }).join("")
     : `<p class="hint">No services published yet.</p>`;
 
-  $("myServicesList").querySelectorAll("[data-enable-ai]").forEach((b) => {
-    b.onclick = async () => {
-      const quote = Number(b.dataset.price);
-      const floorStr = prompt(`Enter your confidential minimum fee (INR) for auto-negotiation (listed: ₹${quote}):`, String(Math.round(quote * 0.8)));
-      if (!floorStr) return;
-      try {
-        await api(`/api/v2/services/${b.dataset.enableAi}/policy`, {
-          method: "PUT",
-          body: {
-            unit: "pages",
-            quote,
-            floor: Number(floorStr),
-            units: 10,
-            days: Number(b.dataset.days),
-            revisions: Number(b.dataset.revs),
-            support: Number(b.dataset.sup),
-            credit: 1000,
-            extension: 500,
-            capacity: 2,
-            enabled: true,
-          },
-        });
-        notify("AI Negotiation Policy enabled for this service!");
-        loadFreelancerDashboard();
-      } catch (e) { alert(e.message); }
+  $("myServicesList").querySelectorAll("[data-edit-svc]").forEach((b) => {
+    b.onclick = () => {
+      const sid = Number(b.dataset.editSvc);
+      const svc = myServices.find((s) => s.id === sid);
+      setFreelancerOnboardingOpen(true, svc);
+      $("flOnboardingWrap")?.scrollIntoView({ behavior: "smooth" });
     };
   });
   $("myServicesList").querySelectorAll("[data-suspend-ai]").forEach((b) => {
@@ -1551,8 +1895,17 @@ async function loadFreelancerDashboard() {
       try {
         await api(`/api/v2/services/${b.dataset.suspendAi}/policy/status?action=suspend`, { method: "POST" });
         notify("AI Policy suspended (your settings are kept for 1-click resume).");
-        loadFreelancerDashboard();
-      } catch (e) { alert(e.message); }
+        loadFreelancerDashboard({ push: false, navKey });
+      } catch (e) { notify(e.message, "error"); }
+    };
+  });
+  $("myServicesList").querySelectorAll("[data-resume-ai]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(`/api/v2/services/${b.dataset.resumeAi}/policy/status?action=enable`, { method: "POST" });
+        notify("AI Negotiation Policy enabled for this service!");
+        loadFreelancerDashboard({ push: false, navKey });
+      } catch (e) { notify(e.message, "error"); }
     };
   });
   $("myServicesList").querySelectorAll("[data-revoke-ai]").forEach((b) => {
@@ -1560,12 +1913,12 @@ async function loadFreelancerDashboard() {
       try {
         await api(`/api/v2/services/${b.dataset.revokeAi}/policy/status?action=revoke`, { method: "POST" });
         notify("AI Negotiation Policy revoked.");
-        loadFreelancerDashboard();
-      } catch (e) { alert(e.message); }
+        loadFreelancerDashboard({ push: false, navKey });
+      } catch (e) { notify(e.message, "error"); }
     };
   });
 
-  const v2Incoming = (v2Data.negotiations || []).filter((n) => n.your_role === "freelancer");
+  const v2Incoming = summary.negotiations || [];
   if ($("freelancerV2List")) {
     $("freelancerV2List").innerHTML = v2Incoming.length
       ? v2Incoming.map((n) => `
@@ -1586,13 +1939,17 @@ async function loadFreelancerDashboard() {
     });
   }
 
-  const incoming = projects.filter((p) => p.your_role === "freelancer");
+  const incoming = summary.projects || [];
   $("freelancerProjectsList").innerHTML = incoming.length
     ? incoming.map(projectRowHtml).join("")
     : `<p class="hint">No incoming client agreements yet.</p>`;
   $("freelancerProjectsList").querySelectorAll("[data-open-proj]").forEach((b) => {
     b.onclick = () => openProject(Number(b.dataset.openProj));
   });
+
+  if (focusInbox) {
+    $("flInboxSection")?.scrollIntoView({ behavior: "smooth" });
+  }
 }
 
 if ($("saveProfileBtn")) {
@@ -1615,7 +1972,7 @@ if ($("saveProfileBtn")) {
 
 async function autoExtractFreelancerNl() {
   const txt = ($("flNlInput")?.value || "").trim();
-  if (!txt) return;
+  if (!txt || STATE.profile?.role !== "freelancer") return null;
   try {
     const ex = await api("/api/v2/freelancer/extract", { body: { text: txt } });
     if (ex.title) $("sTitle").value = ex.title;
@@ -1624,9 +1981,11 @@ async function autoExtractFreelancerNl() {
     if (ex.listed_price) $("sPrice").value = ex.listed_price;
     if (ex.private_min_fee) $("sFloor").value = ex.private_min_fee;
     if (ex.delivery_days) $("sDays").value = ex.delivery_days;
-    $("flClarify").textContent = ex.clarification_prompt || "Extracted 4 values — edit if needed and click Activate My AI Agent.";
+    $("flClarify").textContent = ex.clarification_prompt || "Extracted service details — click Activate My AI Agent to go live.";
+    return ex;
   } catch (e) {
     $("flClarify").textContent = e.message;
+    return null;
   }
 }
 
@@ -1634,7 +1993,7 @@ if ($("flNlInput")) {
   let flTimer = null;
   $("flNlInput").addEventListener("input", () => {
     clearTimeout(flTimer);
-    flTimer = setTimeout(autoExtractFreelancerNl, 450);
+    flTimer = setTimeout(autoExtractFreelancerNl, 400);
   });
   $("flNlInput").addEventListener("blur", autoExtractFreelancerNl);
 }
@@ -1647,6 +2006,10 @@ $("serviceForm").onsubmit = async (e) => {
       $("svcMsg").textContent = "Only Freelancer accounts can activate a service agent.";
       return;
     }
+    const nlTxt = ($("flNlInput")?.value || "").trim();
+    if (nlTxt && (!$("sTitle").value.trim() || !$("sPrice").value || !$("sFloor").value || !$("sDays").value)) {
+      await autoExtractFreelancerNl();
+    }
     const title = $("sTitle").value.trim();
     const listedPrice = Number($("sPrice").value);
     const floorVal = Number($("sFloor").value);
@@ -1655,31 +2018,33 @@ $("serviceForm").onsubmit = async (e) => {
       $("svcMsg").textContent = "Fill all 4 fields: service, listed price, private minimum fee, and delivery days.";
       return;
     }
+    const editingId = ($("sEditingServiceId")?.value || "").trim();
     const descVal = ($("sDesc")?.value || "").trim() || `${title} — responsive implementation, testing, and support.`;
-    await api("/api/v2/freelancer/activate", {
-      body: {
-        title,
-        description: descVal,
-        category: $("sCat")?.value || "web-dev",
-        listed_price: listedPrice,
-        private_min_fee: floorVal,
-        delivery_days: daysVal,
-        units: Number($("sUnits")?.value || 10),
-        revisions: Number($("sRevs")?.value || 2),
-        support_days: Number($("sSup")?.value || 14),
-        credit: Number($("sCredit")?.value || 1000),
-        extension: Number($("sExtension")?.value || 500),
-        capacity: Number($("sCapacity")?.value || 2),
-        payment_terms: $("sPayPref")?.value || "50% upfront, 50% on delivery",
-        strategy_preference: $("sStrat")?.value || "balanced",
-      },
-    });
+    const payload = {
+      title,
+      description: descVal,
+      category: $("sCat")?.value || "web-dev",
+      listed_price: listedPrice,
+      private_min_fee: floorVal,
+      delivery_days: daysVal,
+      units: Number($("sUnits")?.value || 10),
+      revisions: Number($("sRevs")?.value || 2),
+      support_days: Number($("sSup")?.value || 14),
+      credit: Number($("sCredit")?.value || 1000),
+      extension: Number($("sExtension")?.value || 500),
+      capacity: Number($("sCapacity")?.value || 2),
+      payment_terms: $("sPayPref")?.value || "50% upfront, 50% on delivery",
+      strategy_preference: $("sStrat")?.value || "balanced",
+    };
+    if (editingId) payload.service_id = Number(editingId);
+    await api("/api/v2/freelancer/activate", { body: payload });
     $("serviceForm").reset();
+    if ($("sEditingServiceId")) $("sEditingServiceId").value = "";
     if ($("flNlInput")) $("flNlInput").value = "";
     if ($("flActiveStatus")) $("flActiveStatus").classList.remove("hidden");
     $("svcMsg").textContent = "Your AI agent is active.";
     notify("Your AI agent is active.");
-    loadFreelancerDashboard();
+    loadFreelancerDashboard({ push: false });
   } catch (err) {
     $("svcMsg").textContent = err.message;
   }
@@ -1797,7 +2162,7 @@ async function runHomeNegotiateAuto(extraBudget = null) {
     $("homeNlStatus").textContent = "";
     showView("viewSimulator");
     renderV2Simulator(res.view);
-    if (!["PROPOSAL_READY", "NO_DEAL", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER", "CANCELLED"].includes(res.view.status)) {
+    if (!V2_TERMINAL_STATUSES.has(res.view.status)) {
       startV2Stream(res.view.neg_id);
     }
   } catch (e) {
@@ -1820,9 +2185,15 @@ async function runHomeNegotiateAuto(extraBudget = null) {
 
 if ($("homeGoBtn")) $("homeGoBtn").onclick = () => runHomeNegotiateAuto(null);
 if ($("navBrowseOpt")) {
-  $("navBrowseOpt").onclick = () => {
+  $("navBrowseOpt").onclick = (ev) => {
+    ev.preventDefault();
     if ($("profileMenu")) $("profileMenu").open = false;
-    showView("viewBrowse");
+    if (!STATE.user) return openAuth(true);
+    if (STATE.profile?.role !== "client") {
+      notify("Freelancer Dashboard is restricted to Freelancer accounts.");
+      return openRoleHome();
+    }
+    showView("viewBrowse", { navKey: "home" });
     setTriStep(1);
     const det = $("browseDiscoveryBox");
     if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth" }); }
@@ -1830,13 +2201,34 @@ if ($("navBrowseOpt")) {
 }
 
 // ------------------------------------------------------------ Navigation & Init ---
+if ($("brandHome")) {
+  $("brandHome").onclick = (e) => {
+    e.preventDefault();
+    openRoleHome();
+  };
+}
+if ($("navHomeBtn")) $("navHomeBtn").onclick = () => openRoleHome();
 $("navClient").onclick = loadClientDashboard;
-$("navFreelancer").onclick = loadFreelancerDashboard;
+$("navFreelancer").onclick = () => loadFreelancerDashboard({ navKey: "freelancerDash" });
+if ($("navIncomingNegs")) $("navIncomingNegs").onclick = () => loadFreelancerDashboard({ focusInbox: true, navKey: "freelancerInbox" });
 if ($("navNotifs")) $("navNotifs").onclick = loadNotifications;
+if ($("guestSignInBtn")) $("guestSignInBtn").onclick = () => openAuth(false);
+if ($("guestClientBtn")) {
+  $("guestClientBtn").onclick = () => {
+    openAuth(true);
+    setTimeout(() => { if ($("dlgRole")) $("dlgRole").value = "client"; }, 20);
+  };
+}
+if ($("guestFreelancerBtn")) {
+  $("guestFreelancerBtn").onclick = () => {
+    openAuth(true);
+    setTimeout(() => { if ($("dlgRole")) $("dlgRole").value = "freelancer"; }, 20);
+  };
+}
 if ($("heroCompareBtn")) $("heroCompareBtn").onclick = () => startNegotiation(null, "one_to_many");
 if ($("clientCompareBtn")) $("clientCompareBtn").onclick = () => startNegotiation(null, "one_to_many");
-$("clientBrowseBtn").onclick = () => { showView("viewBrowse"); loadServices(); };
-$("backToBrowse").onclick = () => { showView("viewBrowse"); loadServices(); };
+$("clientBrowseBtn").onclick = () => openRoleHome();
+$("backToBrowse").onclick = () => openRoleHome();
 $("backToDash").onclick = () => (STATE.profile?.role === "freelancer" ? loadFreelancerDashboard() : loadClientDashboard());
 if ($("heroExplore")) $("heroExplore").onclick = () => $("servicesGrid").scrollIntoView({ behavior: "smooth" });
 $("heroPublish").onclick = () => {
@@ -2042,23 +2434,36 @@ $("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag
   wireSimpleVoice("nlBriefMicBtn", "nlBriefInput", "nlBriefStatus");
   wireSimpleVoice("flNlMicBtn", "flNlInput", "flClarify", autoExtractFreelancerNl);
 })();
-document.querySelector('.nav button[data-view="browse"]').onclick = () => { showView("viewBrowse"); setTriStep(1); loadServices(); };
+window.addEventListener("popstate", (ev) => {
+  if (!STATE.authResolved) return;
+  STATE.handlingPopState = true;
+  try {
+    const st = ev.state || {};
+    const target = st.view;
+    if (target && isViewAllowedForRole(target)) {
+      if (target === "viewClientDash") loadClientDashboard();
+      else if (target === "viewFreelancerDash") loadFreelancerDashboard({ push: false, navKey: st.navKey || "home" });
+      else if (target === "viewNotifications") loadNotifications();
+      else if (target === "viewBrowse") { showView("viewBrowse", { push: false, navKey: "home" }); setTriStep(1); loadServices(); }
+      else showView(target, { push: false, navKey: st.navKey || "home" });
+    } else {
+      openRoleHome({ push: false });
+    }
+  } finally {
+    STATE.handlingPopState = false;
+  }
+});
 
 (async function init() {
-  const meta = await api("/api/marketplace/meta");
-  STATE.categories = meta.categories;
-  STATE.razorpayConfigured = meta.razorpay_configured;
-  await refreshMe();
-  renderCategories();
-  await loadServices();
-  const params = new URLSearchParams(location.search);
-  const pid = params.get("project");
-  const nid = params.get("neg");
-  if (nid) {
-    if (STATE.user) openV2Simulation(nid);
-    else openAuth(false);
-  } else if (pid) {
-    if (STATE.user) openProject(Number(pid));
-    else openAuth(false);
+  try {
+    const meta = await api("/api/marketplace/meta");
+    STATE.categories = meta.categories;
+    STATE.razorpayConfigured = meta.razorpay_configured;
+    renderCategories();
+    await refreshMe();
+    await routeAfterAuth({ push: false });
+  } catch {
+    STATE.authResolved = true;
+    showView("viewGuestHome", { push: false, navKey: "home" });
   }
 })();

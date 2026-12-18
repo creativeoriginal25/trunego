@@ -317,6 +317,9 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.75); }
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65);
   font-size: 14px;
 }
+.notif-toast.err { border-color: var(--err); color: var(--err); }
+.notif-toast.warn { border-color: var(--seller); color: var(--seller); }
+.notif-toast.info { border-color: var(--accent-1); color: var(--buyer); }
 
 /* White / Light Toggle Mode */
 html.light {
@@ -446,6 +449,25 @@ html.light .rag-card { background: #f8f9fc; }
   border: 1px solid var(--seller);
   background: rgba(244, 208, 153, 0.08);
 }
+.sim-hil-status {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--buyer);
+  font-weight: 500;
+}
+.sim-hil-status.error { color: var(--err); }
+.sim-inline-status {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: rgba(96, 165, 250, 0.1);
+  color: var(--buyer);
+  font-size: 13px;
+  font-weight: 500;
+}
+.sim-inline-status.warn { border-color: var(--seller); background: rgba(244, 208, 153, 0.1); color: var(--seller); }
+.sim-inline-status.err { border-color: var(--err); background: rgba(252, 165, 165, 0.12); color: var(--err); }
 .sim-activities { display: flex; flex-direction: column; gap: 8px; max-height: 290px; overflow-y: auto; }
 .sim-act-item { padding: 8px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; }
 .o2m-table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -765,6 +787,37 @@ html.light .nl-hero-box { background: #f8f9fc; }
   list-style: none;
 }
 .discovery-details summary:hover { color: var(--text); }
+
+.loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 22px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.fl-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+@media (max-width: 900px) { .fl-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fl-metric-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fl-metric-card strong { font-size: 1.35rem; color: var(--text); }
+html.light .fl-metric-card { background: #f8fafc; }
 
 html.light body {
   background:

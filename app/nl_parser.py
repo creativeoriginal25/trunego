@@ -226,7 +226,7 @@ def extract_freelancer_brief(text: str, use_llm: bool = False) -> dict:
         s,
     )
     min_m = re.search(
-        r"(?:private\s+min(?:imum)?|min(?:imum)?(?:\s+fee|\s+price)?|floor|lowest|walk[\s-]?away)(?:\s+is|\s+of)?\s*(?:₹|rs\.?|inr)?\s*(\d+)\b(?!\s*(?:days?|d)\b)",
+        r"(?:private\s+min(?:imum)?|min(?:imum)?(?:\s+acceptable)?(?:\s+(?:fee|price|rate|amount))?|floor|lowest|walk[\s-]?away)(?:\s+is|\s+of)?\s*(?:₹|rs\.?|inr)?\s*(\d+)\b(?!\s*(?:days?|d)\b)",
         s,
     )
     days_m = re.search(r"\b(\d+)[\s-]*(?:days?|d)\b", s)
