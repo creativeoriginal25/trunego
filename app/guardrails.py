@@ -152,6 +152,47 @@ def _same_terms(a: Optional[dict], b: Optional[dict]) -> bool:
     return norm(a) == norm(b)
 
 
+def _first_int(text: Optional[str]) -> Optional[int]:
+    if not text:
+        return None
+    m = re.search(r"\b(\d+)\b", str(text))
+    return int(m.group(1)) if m else None
+
+
+def _check_constraints(turn: AgentTurn, brief: Optional[dict], opp_terms: Optional[dict]) -> list[str]:
+    """Enforce owner's must-have terms and numerical bounds (max_delivery_days, min_revisions, min_support_days)."""
+    if not brief:
+        return []
+    v: list[str] = []
+    effective = (opp_terms or {}) if turn.action == Action.accept else (turn.terms or {})
+    norm_eff = {k.strip().lower(): " ".join(str(val).lower().split()) for k, val in effective.items() if val}
+
+    for name, pref in (brief.get("terms") or {}).items():
+        if not isinstance(pref, dict) or pref.get("priority") != "must":
+            continue
+        want = " ".join(str(pref.get("want") or "").lower().split())
+        if not want:
+            continue
+        proposed = norm_eff.get(name.strip().lower())
+        if proposed and proposed != want:
+            v.append(f"CONSTRAINT_BREACH: cannot violate must-have term '{name}'")
+
+    max_days = brief.get("max_delivery_days")
+    min_revs = brief.get("min_revisions")
+    min_sup = brief.get("min_support_days")
+    for k, val in norm_eff.items():
+        n = _first_int(val)
+        if n is None:
+            continue
+        if max_days is not None and ("delivery" in k or "deadline" in k) and n > int(max_days):
+            v.append("CONSTRAINT_BREACH: delivery days exceed owner's maximum limit")
+        if min_revs is not None and "revision" in k and n < int(min_revs):
+            v.append("CONSTRAINT_BREACH: revisions below owner's minimum requirement")
+        if min_sup is not None and "support" in k and n < int(min_sup):
+            v.append("CONSTRAINT_BREACH: support days below owner's minimum requirement")
+    return v
+
+
 def check_turn(
     turn: AgentTurn,
     role: str,
@@ -164,6 +205,7 @@ def check_turn(
     early_ref: Optional[float] = None,
     declined: Iterable[float] = (),
     opp_terms: Optional[dict] = None,
+    brief: Optional[dict] = None,
 ) -> list[str]:
     """Run every guardrail on a drafted turn. Empty list = safe to send.
 
@@ -215,4 +257,6 @@ def check_turn(
     text = " ".join([turn.message, *turn.terms.values()])
     allowed = list(public_offers) + [own_last, opp_last, list_price]
     v += detect_leaks(text, limit, turn.offer, allowed)
+    if turn.action in (Action.offer, Action.accept):
+        v += _check_constraints(turn, brief, opp_terms)
     return v

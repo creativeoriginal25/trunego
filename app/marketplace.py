@@ -49,25 +49,53 @@ def _project_for_participant(project_id: int, user_id: int) -> tuple[dict, str]:
 
 
 def _sanitize_fairness(report: Optional[dict]) -> Optional[dict]:
-    """Strip confidential limits, Nash point, surpluses, and private briefs before sharing in TruWork."""
+    """Return a coarse, privacy-safe fairness summary without limits, Nash distance, or surplus percentages."""
     if not report:
         return None
     zopa = report.get("zopa") or {}
+    score = report.get("fairness_score")
+    if score is None:
+        fairness_band = "Not applicable"
+    elif score >= 75:
+        fairness_band = "High balance"
+    elif score >= 45:
+        fairness_band = "Moderate balance"
+    else:
+        fairness_band = "Asymmetric"
+
+    outcome = report.get("outcome")
+    rounds_used = report.get("rounds_used")
+    final_price = report.get("final_price")
+    if outcome == "deal" and final_price is not None:
+        safe_summary = (
+            f"Deal reached in {rounds_used} round(s) at ₹{final_price:,.0f} "
+            f"({fairness_band.lower()})."
+        )
+    else:
+        safe_summary = f"Negotiation ended without a deal ({outcome}) after {rounds_used} round(s)."
+
+    guardrails = report.get("guardrails") or {}
     return {
-        "outcome": report.get("outcome"),
-        "final_price": report.get("final_price"),
-        "rounds_used": report.get("rounds_used"),
+        "outcome": outcome,
+        "final_price": final_price,
+        "rounds_used": rounds_used,
         "max_rounds": report.get("max_rounds"),
         "zopa_exists": bool(zopa.get("exists")),
-        "fairness_score": report.get("fairness_score"),
+        "fairness_band": fairness_band,
         "speed_score": report.get("speed_score"),
         "pareto_efficient": report.get("pareto_efficient"),
         "discount_from_list_pct": report.get("discount_from_list_pct"),
         "agreed_terms": report.get("agreed_terms") or {},
-        "guardrails": report.get("guardrails") or {},
-        "verdict": report.get("verdict"),
-        "summary": report.get("summary"),
-        "note": "Confidential buyer max and freelancer min limits are redacted from this marketplace summary.",
+        "guardrails": {
+            "blocked_drafts": guardrails.get("blocked_drafts", 0),
+            "leaks_in_sent_messages": guardrails.get("leaks_in_sent_messages", 0),
+            "limit_breaches_in_sent_offers": guardrails.get("limit_breaches_in_sent_offers", 0),
+        },
+        "summary": safe_summary,
+        "note": (
+            "Coarse privacy-safe summary: confidential limits, Nash point, exact surplus splits, "
+            "and private briefs are redacted."
+        ),
     }
 
 

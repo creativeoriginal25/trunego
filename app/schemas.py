@@ -66,6 +66,9 @@ class SideBrief(BaseModel):
     flex: float = Field(default=0, ge=0, description="How far past the limit the owner would CONSIDER, with approval")
     approve_deals: bool = Field(default=False, description="Ask the owner before the agent accepts a deal")
     notes: list[str] = Field(default_factory=list, description="Instructions the owner sent during the negotiation")
+    max_delivery_days: Optional[int] = Field(default=None, ge=1, le=365, description="Hard cap on delivery days")
+    min_revisions: Optional[int] = Field(default=None, ge=0, le=50, description="Hard floor on revision rounds")
+    min_support_days: Optional[int] = Field(default=None, ge=0, le=365, description="Hard floor on support days")
 
 
 class NegotiationConfig(BaseModel):

@@ -261,3 +261,79 @@ def test_two_sessions_private_brief_role_mapping_and_auto_start():
     assert synced["status"] == "negotiation_completed"
     assert synced["negotiation_outcome"] == "deal"
     assert 22000 <= synced["agreed_price"] <= 26000
+    # Verify coarse privacy-safe fairness summary
+    fs = synced["fairness_summary"]
+    assert fs["fairness_band"] in ("High balance", "Moderate balance", "Asymmetric", "Not applicable")
+    for forbidden in ("fairness_score", "nash_point", "distance_from_nash", "buyer_share_pct", "seller_share_pct", "zopa", "briefs"):
+        assert forbidden not in fs
+
+
+def test_hard_numerical_constraints_guardrails_and_incompatible_no_deal():
+    from app import graph
+    from app.agents.negotiator import TurnContext, plan_target
+    from app.guardrails import check_turn
+    from app.schemas import AgentTurn, NegotiationConfig
+
+    # Guardrail blocks offer or accept violating max_delivery_days / min_revisions / must term
+    brief = {
+        "max_delivery_days": 7,
+        "min_revisions": 3,
+        "min_support_days": 14,
+        "terms": {"Scope": {"want": "Full stack", "priority": "must"}},
+    }
+    bad_offer = AgentTurn(
+        action="offer", offer=24000, message="Offering 12 days and 1 revision.",
+        terms={"Delivery deadline": "12 days", "Revisions": "1 revision", "Support period": "7 days", "Scope": "Frontend only"},
+    )
+    violations = check_turn(bad_offer, "buyer", 26000, None, None, brief=brief)
+    assert sum(1 for v in violations if v.startswith("CONSTRAINT_BREACH")) == 4
+
+    # Incompatible hard constraints -> legitimate deadlock/no_deal, never violates either constraint
+    cfg = NegotiationConfig(
+        provider="mock",
+        buyer_limit=26000,
+        seller_limit=22000,
+        max_rounds=6,
+        terms=["Delivery deadline", "Revisions"],
+        buyer_brief={
+            "max_delivery_days": 5,
+            "terms": {"Delivery deadline": {"want": "5 days", "priority": "must"}},
+        },
+        seller_brief={
+            "terms": {"Delivery deadline": {"want": "14 days", "priority": "must"}},
+        },
+    ).model_dump()
+    res = graph.run_to_end(cfg)
+    assert res["status"] in ("deadlock", "no_deal")
+
+    # Dynamic concession adapts when opponent concedes vs stalls, bounded by limit
+    ctx_concede = TurnContext(
+        role="buyer", item="App", limit=26000, persona="friendly", round=4, max_rounds=6,
+        transcript=[
+            {"role": "buyer", "offer": 20000},
+            {"role": "seller", "offer": 26000},
+            {"role": "buyer", "offer": 21500},
+            {"role": "seller", "offer": 24000},
+        ],
+        own_last=21500, opp_last=24000, brief={"opening": 20000},
+    )
+    ctx_stall = TurnContext(
+        role="buyer", item="App", limit=26000, persona="friendly", round=4, max_rounds=6,
+        transcript=[
+            {"role": "buyer", "offer": 20000},
+            {"role": "seller", "offer": 26000},
+            {"role": "buyer", "offer": 21500},
+            {"role": "seller", "offer": 26000},
+        ],
+        own_last=21500, opp_last=26000, brief={"opening": 20000},
+    )
+    t_concede = plan_target(ctx_concede)
+    t_stall = plan_target(ctx_stall)
+    assert 21500 <= t_stall <= t_concede <= 26000
+
+
+def test_marketplace_embeds_original_robotic_arena():
+    c = TestClient(app)
+    html = c.get("/marketplace").text
+    assert "/static/arena.html" in html
+    assert "Client AI Agent" in html and "Freelancer AI Agent" in html

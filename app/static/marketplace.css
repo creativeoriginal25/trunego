@@ -252,3 +252,64 @@ dialog {
   width: 92vw;
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.75); }
+
+.arena-wrap {
+  position: relative;
+  width: 100%;
+  height: 320px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #050505;
+  margin: 10px 0 12px;
+}
+.arena-wrap iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+.arena-labels {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 2;
+}
+.arena-labels span {
+  font: 11px monospace;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 30px;
+  background: rgba(5, 5, 5, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+.arena-labels .lbl-buyer { color: var(--buyer); border-color: rgba(166, 215, 255, 0.45); }
+.arena-labels .lbl-seller { color: var(--seller); border-color: rgba(244, 208, 153, 0.45); }
+
+.term-grid {
+  display: grid;
+  grid-template-columns: 1fr 130px;
+  gap: 8px;
+  align-items: center;
+}
+.term-grid input, .term-grid select { margin: 0; }
+
+.notif-toast {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 50;
+  max-width: 380px;
+  background: linear-gradient(145deg, #1a1b20, #0d0d10);
+  border: 1px solid var(--won);
+  color: #fff;
+  padding: 14px 18px;
+  border-radius: 14px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65);
+  font-size: 14px;
+}

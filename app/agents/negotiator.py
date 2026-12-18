@@ -61,11 +61,29 @@ def _norm(x: Optional[str]) -> str:
     return " ".join(str(x or "").lower().split())
 
 
+def _term_allowed_by_bounds(name: str, val: Optional[str], brief: dict) -> bool:
+    if not val:
+        return True
+    import re as _re
+    m = _re.search(r"\b(\d+)\b", str(val))
+    if not m:
+        return True
+    n = int(m.group(1))
+    k = name.lower()
+    if brief.get("max_delivery_days") is not None and ("delivery" in k or "deadline" in k):
+        return n <= int(brief["max_delivery_days"])
+    if brief.get("min_revisions") is not None and "revision" in k:
+        return n >= int(brief["min_revisions"])
+    if brief.get("min_support_days") is not None and "support" in k:
+        return n >= int(brief["min_support_days"])
+    return True
+
+
 def propose_terms(ctx: TurnContext) -> dict:
     """What this side proposes for each non-price term this round. The owner's wants,
     conceding by priority: flexible terms from 30% of the rounds, important ones from 60%,
-    must-haves never. Once both sides name the same price, the remaining terms are what is
-    left to trade, so flexible AND important terms are conceded straight away."""
+    must-haves never (and numerical bounds never violated). Once both sides name the same price,
+    flexible AND important terms are conceded straight away."""
     frac = (ctx.round - 1) / max(1, ctx.max_rounds - 1)
     if ctx.own_last is not None and ctx.opp_last is not None and abs(ctx.own_last - ctx.opp_last) < 1:
         frac = 1.0
@@ -74,9 +92,10 @@ def propose_terms(ctx: TurnContext) -> dict:
     for name in ctx.term_names:
         pref = prefs.get(name) or {}
         want, prio, theirs = pref.get("want", ""), pref.get("priority", "important"), ctx.opp_terms.get(name)
+        theirs_ok = _term_allowed_by_bounds(name, theirs, ctx.brief)
         if not want:
-            value = theirs or ctx.own_terms.get(name)
-        elif theirs and _norm(theirs) != _norm(want) and (
+            value = (theirs if theirs_ok else None) or ctx.own_terms.get(name)
+        elif theirs and _norm(theirs) != _norm(want) and prio != "must" and theirs_ok and (
                 (prio == "flexible" and frac >= 0.3) or (prio == "important" and frac >= 0.6)):
             value = theirs
         else:
@@ -87,17 +106,53 @@ def propose_terms(ctx: TurnContext) -> dict:
 
 
 def terms_agree(ctx: TurnContext) -> bool:
-    """True when every term both sides have spoken about has the same value."""
+    """True when every term both sides have spoken about has the same value and obeys hard bounds."""
     mine = propose_terms(ctx)
-    return all(_norm(mine[k]) == _norm(v) for k, v in ctx.opp_terms.items() if k in mine and v)
+    return all(
+        _norm(mine[k]) == _norm(v) and _term_allowed_by_bounds(k, v, ctx.brief)
+        for k, v in ctx.opp_terms.items() if k in mine and v
+    )
 
 
 def plan_target(ctx: TurnContext) -> float:
-    """The persona curve's price for this round (from the owner's opening price if given)."""
-    target = target_offer(ctx.role, ctx.persona, ctx.limit, ctx.round - 1, ctx.max_rounds,
-                          opening=ctx.brief.get("opening"), list_price=ctx.list_price)
-    if ctx.own_last is not None:  # never move backwards
-        target = max(target, ctx.own_last) if ctx.role == "buyer" else min(target, ctx.own_last)
+    """Dynamic concession target: adapts persona curve to opponent concession rate,
+    remaining rounds, offer gap, deadlock stalls, and owner term priorities,
+    strictly bounded by the owner's hard limit."""
+    base = target_offer(ctx.role, ctx.persona, ctx.limit, ctx.round - 1, ctx.max_rounds,
+                        opening=ctx.brief.get("opening"), list_price=ctx.list_price)
+    buyer = ctx.role == "buyer"
+    target = base
+
+    opp_offers = [t["offer"] for t in ctx.transcript if t.get("role") != ctx.role and t.get("offer")]
+    if ctx.round >= 4 and not ctx.demo_guardrails and ctx.own_last is not None and ctx.opp_last is not None and len(opp_offers) >= 2:
+        opp_step = abs(opp_offers[-1] - opp_offers[-2])
+        gap = abs(ctx.opp_last - ctx.own_last)
+        stall = opp_step < max(50.0, 0.005 * max(opp_offers[-1], 1.0))
+
+        if ctx.persona == "friendly" and opp_step > 0 and gap > 0:
+            boost = min(gap * 0.25, opp_step * 0.5)
+            target = (target + boost) if buyer else (target - boost)
+        elif stall and ctx.persona == "tough":
+            target = (ctx.own_last + target) / 2
+
+        # If owner has strict must-have terms and rounds remain, concede slightly more cautiously
+        prefs = (ctx.brief.get("terms") or {}).values()
+        has_must = any(isinstance(p, dict) and p.get("priority") == "must" for p in prefs)
+        if has_must and ctx.left >= 3:
+            target = ctx.own_last + 0.85 * (target - ctx.own_last)
+
+    target = round_price(target)
+    if buyer:
+        cap = min(ctx.limit, ctx.list_price) if ctx.list_price else ctx.limit
+        target = min(target, cap)
+        if ctx.own_last is not None:
+            target = max(target, ctx.own_last)
+    else:
+        target = max(target, ctx.limit)
+        if ctx.list_price:
+            target = min(target, ctx.list_price)
+        if ctx.own_last is not None:
+            target = min(target, ctx.own_last)
     return target
 
 
@@ -108,7 +163,7 @@ def early_ref(ctx: TurnContext) -> Optional[float]:
 
 def guard_kwargs(ctx: TurnContext) -> dict:
     return {"list_price": ctx.list_price, "early_ref": early_ref(ctx),
-            "declined": ctx.declined, "opp_terms": ctx.opp_terms}
+            "declined": ctx.declined, "opp_terms": ctx.opp_terms, "brief": ctx.brief}
 
 
 def plan(ctx: TurnContext) -> tuple[float, bool, bool]:

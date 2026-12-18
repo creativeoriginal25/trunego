@@ -31,6 +31,27 @@ async function api(url, opts = {}) {
   return data;
 }
 
+function notify(msg) {
+  const el = $("notifToast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(STATE.notifTimer);
+  STATE.notifTimer = setTimeout(() => el.classList.add("hidden"), 4500);
+}
+
+function syncRoboticArena(turns, outcome) {
+  const frame = $("mktArena");
+  const win = frame?.contentWindow;
+  if (!win || typeof win.paintTurns !== "function") return false;
+  if (win.document?.body) win.document.body.classList.remove("intro");
+  win.paintTurns([...turns], outcome || null, {
+    buyer: "Client AI Agent",
+    seller: "Freelancer AI Agent",
+  });
+  return true;
+}
+
 function showView(name) {
   stopPolling();
   ["viewBrowse", "viewService", "viewProject", "viewClientDash", "viewFreelancerDash"].forEach((v) => {
@@ -216,6 +237,7 @@ async function startNegotiation(serviceId) {
     STATE.currentProject = res.project;
     showView("viewProject");
     renderProject(res.project);
+    notify(`Negotiation room ${res.room_code} created. Invite the freelancer to join!`);
   } catch (e) {
     alert(e.message);
   }
@@ -297,6 +319,7 @@ $("joinNegBtn").onclick = async () => {
     const res = await api(`/api/marketplace/projects/${p.id}/join-negotiation`, { method: "POST" });
     STATE.currentProject = res.project;
     renderProject(res.project);
+    notify("Joined negotiation room as Freelancer.");
   } catch (e) {
     $("negErr").textContent = e.message;
   }
@@ -323,11 +346,20 @@ $("briefForm").onsubmit = async (e) => {
     return;
   }
   const terms = {};
-  if ($("bScope").value.trim()) terms["Scope"] = { want: $("bScope").value.trim(), priority: "important" };
-  if ($("bDeadline").value.trim()) terms["Delivery deadline"] = { want: $("bDeadline").value.trim(), priority: "important" };
-  if ($("bRevisions").value.trim()) terms["Revisions"] = { want: $("bRevisions").value.trim(), priority: "flexible" };
-  if ($("bPayTerms").value.trim()) terms["Payment terms"] = { want: $("bPayTerms").value.trim(), priority: "important" };
-  if ($("bSupport").value.trim()) terms["Support period"] = { want: $("bSupport").value.trim(), priority: "flexible" };
+  if ($("bScope").value.trim()) terms["Scope"] = { want: $("bScope").value.trim(), priority: $("bScopePrio").value };
+  if ($("bDeadline").value.trim()) terms["Delivery deadline"] = { want: $("bDeadline").value.trim(), priority: $("bDeadlinePrio").value };
+  if ($("bRevisions").value.trim()) terms["Revisions"] = { want: $("bRevisions").value.trim(), priority: $("bRevisionsPrio").value };
+  if ($("bPayTerms").value.trim()) terms["Payment terms"] = { want: $("bPayTerms").value.trim(), priority: $("bPayTermsPrio").value };
+  if ($("bSupport").value.trim()) terms["Support period"] = { want: $("bSupport").value.trim(), priority: $("bSupportPrio").value };
+
+  const brief = {
+    opening: $("bOpening").value ? Number($("bOpening").value) : null,
+    target: $("bTarget").value ? Number($("bTarget").value) : null,
+    terms,
+  };
+  if ($("bMaxDays").value) brief.max_delivery_days = Number($("bMaxDays").value);
+  if ($("bMinRevs").value !== "") brief.min_revisions = Number($("bMinRevs").value);
+  if ($("bMinSup").value !== "") brief.min_support_days = Number($("bMinSup").value);
 
   try {
     await api(`/api/rooms/${p.room_code}/setup`, {
@@ -337,15 +369,12 @@ $("briefForm").onsubmit = async (e) => {
         limit: Number($("bLimit").value),
         persona: $("bPersona").value,
         ready: true,
-        brief: {
-          opening: $("bOpening").value ? Number($("bOpening").value) : null,
-          target: $("bTarget").value ? Number($("bTarget").value) : null,
-          terms,
-        },
+        brief,
       },
     });
     $("readyBtn").disabled = true;
     $("readyBtn").textContent = "Private Brief Submitted ✓";
+    notify("Private requirements & constraints saved. Waiting for arena...");
     startRoomPoll(p);
   } catch (err) {
     $("negErr").textContent = err.message;
@@ -358,6 +387,19 @@ function startRoomPoll(p) {
   const roomCode = p.room_code;
   const roomToken = p.your_room_token;
   if (!roomCode || !roomToken) return;
+  let finishing = false;
+
+  const finalizeSync = async () => {
+    const synced = await api(`/api/marketplace/projects/${projectId}/sync`, { method: "POST" });
+    if (STATE.currentProject && STATE.currentProject.id === projectId) {
+      STATE.currentProject = synced.project;
+      renderProject(synced.project);
+      notify(synced.project.negotiation_outcome === "deal"
+        ? "Negotiation succeeded! Review the Deal Summary & approve."
+        : "Negotiation ended without a deal.");
+    }
+  };
+
   const poll = async () => {
     if (!STATE.currentProject || STATE.currentProject.id !== projectId) {
       stopPolling();
@@ -369,15 +411,41 @@ function startRoomPoll(p) {
       });
       if (!STATE.currentProject || STATE.currentProject.id !== projectId) return;
       $("roomStatusBadge").textContent = v.status;
-      renderChat(v.events || []);
+      const events = v.events || [];
+      const turns = events.filter((e) => e.type === "turn").map((e) => e.entry);
+      const repEv = events.find((e) => e.type === "report");
+      const maxR = v.max_rounds || 6;
+      const curR = turns.length ? turns[turns.length - 1].round : 0;
+      $("roundProgress").textContent = `Round ${curR} / ${maxR}`;
+      $("strategyNote").textContent = v.busy
+        ? "Agents are evaluating opponent offers and owner constraints..."
+        : turns.length
+          ? `Last move: ${turns[turns.length - 1].role === "buyer" ? "Client AI Agent" : "Freelancer AI Agent"} (${turns[turns.length - 1].action}). Hard constraints & limits protected.`
+          : "Waiting for both parties to submit their private requirements...";
+
+      renderChat(events);
       $("humanMoveBox").classList.toggle("hidden", !v.your_turn);
-      if (v.status === "finished" || v.status === "error") {
+
+      const outcome = repEv?.report?.outcome || null;
+      const frame = $("mktArena");
+      if (frame?.contentWindow && outcome && !finishing) {
+        finishing = true;
         stopPolling();
-        const synced = await api(`/api/marketplace/projects/${projectId}/sync`, { method: "POST" });
-        if (STATE.currentProject && STATE.currentProject.id === projectId) {
-          STATE.currentProject = synced.project;
-          renderProject(synced.project);
-        }
+        let done = false;
+        const finishOnce = () => { if (!done) { done = true; finalizeSync(); } };
+        frame.contentWindow.liveHook = (what) => {
+          if (what === "settled" || what === "closed") setTimeout(finishOnce, 600);
+        };
+        const painted = syncRoboticArena(turns, outcome);
+        setTimeout(finishOnce, painted ? 4200 : 400);
+        return;
+      }
+
+      syncRoboticArena(turns, null);
+      if ((v.status === "finished" || v.status === "error") && !finishing) {
+        finishing = true;
+        stopPolling();
+        await finalizeSync();
       }
     } catch {
       stopPolling();
@@ -436,7 +504,7 @@ function renderDealSection(p) {
   const canApprove = p.status === "negotiation_completed";
   $("dealSection").innerHTML = `
     <h3>Deal Summary &amp; TruNego Fairness Report</h3>
-    <p><strong>Outcome:</strong> ${esc(p.negotiation_outcome || p.status)} · <strong>Agreed Price:</strong> ${inr(p.agreed_price)} · <strong>Fairness Score:</strong> ${f.fairness_score ?? "N/A"} / 100 · <strong>Rounds:</strong> ${f.rounds_used ?? "—"}</p>
+    <p><strong>Outcome:</strong> ${esc(p.negotiation_outcome || p.status)} · <strong>Agreed Price:</strong> ${inr(p.agreed_price)} · <strong>Balance:</strong> ${esc(f.fairness_band || "N/A")} · <strong>Rounds:</strong> ${f.rounds_used ?? "—"}</p>
     <p class="hint">${esc(f.summary || "")}</p>
     <p class="hint"><em>${esc(f.note || "")}</em></p>
     ${termsRows ? `<ul>${termsRows}</ul>` : ""}
@@ -455,6 +523,9 @@ function renderDealSection(p) {
       const r = await api(`/api/marketplace/projects/${p.id}/approve-deal`, { body: { approved: true } });
       STATE.currentProject = r.project;
       renderProject(r.project);
+      notify(r.project.status === "agreement_generated"
+        ? "Both approved! Electronic Agreement v1 generated."
+        : "Deal approved. Waiting for the other party.");
     };
     $("rejectDealBtn").onclick = async () => {
       const r = await api(`/api/marketplace/projects/${p.id}/approve-deal`, { body: { approved: false } });
@@ -512,6 +583,9 @@ function renderAgreementSection(p) {
         });
         STATE.currentProject = res.project;
         renderProject(res.project);
+        notify(res.project.status === "agreement_signed"
+          ? "Both parties signed! Ready for Razorpay sandbox checkout."
+          : "Electronic signature recorded.");
       } catch (e) {
         $("agrErr").textContent = e.message;
       }
@@ -576,6 +650,7 @@ function renderPaymentSection(p) {
               const verified = await api(`/api/marketplace/projects/${p.id}/payment/verify`, { body: resp });
               STATE.currentProject = verified.project;
               renderProject(verified.project);
+              notify("Sandbox payment verified! Project is now confirmed.");
             },
             modal: {
               ondismiss: async () => {
@@ -600,6 +675,7 @@ function renderPaymentSection(p) {
             const res = await api(`/api/marketplace/projects/${p.id}/payment/sandbox-complete`, { method: "POST" });
             STATE.currentProject = res.project;
             renderProject(res.project);
+            notify("Sandbox payment verified! Project is now confirmed.");
           } else {
             const res = await api(`/api/marketplace/projects/${p.id}/payment/fail`, {
               body: { order_id: order.order_id, reason: "cancelled" },

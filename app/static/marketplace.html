@@ -79,16 +79,37 @@
             <input id="bOpening" type="number" min="100">
             <label for="bTarget">Ideal Target Price (INR)</label>
             <input id="bTarget" type="number" min="100">
-            <label for="bScope">Scope Preference</label>
-            <input id="bScope" maxlength="120" placeholder="e.g. Full responsive web app + deployment">
-            <label for="bDeadline">Delivery Deadline Preference</label>
-            <input id="bDeadline" maxlength="120" placeholder="e.g. 10 days">
-            <label for="bRevisions">Revisions Preference</label>
-            <input id="bRevisions" maxlength="120" placeholder="e.g. 3 revision rounds">
-            <label for="bPayTerms">Payment Terms</label>
-            <input id="bPayTerms" maxlength="120" placeholder="e.g. 100% upon mutual agreement">
-            <label for="bSupport">Support Period</label>
-            <input id="bSupport" maxlength="120" placeholder="e.g. 14 days post-delivery">
+            <label for="bScope">Scope Preference &amp; Priority</label>
+            <div class="term-grid">
+              <input id="bScope" maxlength="120" placeholder="e.g. Full responsive web app + deployment">
+              <select id="bScopePrio"><option value="must">Must-have</option><option value="important" selected>Important</option><option value="flexible">Flexible</option></select>
+            </div>
+            <label for="bDeadline">Delivery Deadline &amp; Priority</label>
+            <div class="term-grid">
+              <input id="bDeadline" maxlength="120" placeholder="e.g. 10 days">
+              <select id="bDeadlinePrio"><option value="must">Must-have</option><option value="important" selected>Important</option><option value="flexible">Flexible</option></select>
+            </div>
+            <label for="bRevisions">Revisions &amp; Priority</label>
+            <div class="term-grid">
+              <input id="bRevisions" maxlength="120" placeholder="e.g. 3 revision rounds">
+              <select id="bRevisionsPrio"><option value="must">Must-have</option><option value="important">Important</option><option value="flexible" selected>Flexible</option></select>
+            </div>
+            <label for="bPayTerms">Payment Terms &amp; Priority</label>
+            <div class="term-grid">
+              <input id="bPayTerms" maxlength="120" placeholder="e.g. 100% upon mutual agreement">
+              <select id="bPayTermsPrio"><option value="must">Must-have</option><option value="important" selected>Important</option><option value="flexible">Flexible</option></select>
+            </div>
+            <label for="bSupport">Support Period &amp; Priority</label>
+            <div class="term-grid">
+              <input id="bSupport" maxlength="120" placeholder="e.g. 14 days post-delivery">
+              <select id="bSupportPrio"><option value="must">Must-have</option><option value="important">Important</option><option value="flexible" selected>Flexible</option></select>
+            </div>
+            <div class="two-col" style="margin-top:8px;">
+              <div><label for="bMaxDays">Max Delivery Days (Hard Cap)</label><input id="bMaxDays" type="number" min="1" max="365" placeholder="Optional"></div>
+              <div><label for="bMinRevs">Min Revisions (Hard Floor)</label><input id="bMinRevs" type="number" min="0" max="50" placeholder="Optional"></div>
+            </div>
+            <label for="bMinSup">Min Support Days (Hard Floor)</label>
+            <input id="bMinSup" type="number" min="0" max="365" placeholder="Optional">
             <button type="submit" class="pill primary" id="readyBtn" style="margin-top: 14px; width: 100%;">Submit Private Brief &amp; Ready</button>
           </form>
           <p class="error" id="negErr"></p>
@@ -97,9 +118,20 @@
         <div class="panel">
           <div class="row" style="justify-content: space-between;">
             <h3>Live Negotiation Arena</h3>
-            <span class="badge" id="roomStatusBadge">lobby</span>
+            <div class="row">
+              <span class="badge" id="roundProgress">Round 0</span>
+              <span class="badge" id="roomStatusBadge">lobby</span>
+            </div>
           </div>
           <p class="hint" id="inviteLine"></p>
+          <div class="arena-wrap">
+            <div class="arena-labels">
+              <span class="lbl-buyer">Client AI Agent</span>
+              <span class="lbl-seller">Freelancer AI Agent</span>
+            </div>
+            <iframe id="mktArena" src="/static/arena.html" title="TruNego Animated Robotic Negotiation Arena"></iframe>
+          </div>
+          <p class="hint" id="strategyNote">Waiting for both agents to enter the arena...</p>
           <div class="chat" id="negChat"></div>
           <div id="humanMoveBox" class="hidden" style="margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px;">
             <label for="hmOffer">Your Offer (INR)</label>
@@ -239,6 +271,7 @@
     <p class="error" id="dlgErr"></p>
   </dialog>
 
+  <div id="notifToast" class="notif-toast hidden" role="status" aria-live="polite"></div>
   <script src="/static/marketplace.js"></script>
 </body>
 </html>
