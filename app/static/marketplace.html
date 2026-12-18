@@ -5,61 +5,110 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TruWork — Freelance Marketplace Powered by TruNego</title>
   <link rel="stylesheet" href="/static/marketplace.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://checkout.razorpay.com/v1/checkout.js" async></script>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/marketplace">
+    <a class="brand" href="/marketplace" id="brandHome">
       <span>TruWork</span>
       <span class="brand-badge">Powered by TruNego</span>
     </a>
     <nav class="nav" aria-label="Marketplace navigation">
-      <button type="button" data-view="browse" class="active">Home</button>
+      <button type="button" data-view="browse" class="active hidden" id="navHomeBtn">Home</button>
       <button type="button" data-view="clientDash" id="navClient">My Negotiations</button>
       <button type="button" data-view="freelancerDash" id="navFreelancer">My Services</button>
-      <button type="button" data-view="notifications" id="navNotifs" class="hidden">Notifications <span class="badge" id="notifCount">0</span></button>
-      <details class="nav-more">
-        <summary class="pill" style="min-height:40px; padding:0 14px; font-size:13px;">Demo Lab ▾</summary>
+      <button type="button" data-view="notifications" id="navNotifs" class="icon-btn hidden" aria-label="Notifications" title="Notifications">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span class="notif-dot" id="notifCount">0</span>
+      </button>
+      <button type="button" class="icon-btn" id="themeToggle" aria-label="Toggle light mode" title="Toggle theme">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+      </button>
+      <details class="nav-more" id="profileMenu">
+        <summary class="avatar-pill" aria-label="Account and menu">
+          <span class="avatar-circle" id="navAvatar">T</span>
+          <span id="authStatusBtn">Account</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </summary>
         <div class="nav-more-menu">
-          <a href="#browseDiscoveryBox" id="navBrowseOpt">Browse Services</a>
+          <button type="button" class="menu-item-btn" id="openAccountMenuBtn">Account &amp; Role</button>
+          <button type="button" class="menu-item-btn hidden" id="heroPublish">Switch to Freelancer Setup</button>
+          <div class="menu-divider"></div>
+          <span class="menu-label">Demo Lab</span>
+          <a href="#browseDiscoveryBox" id="navBrowseOpt">Explore Freelancers</a>
           <a href="/quickmatch">Many-to-Many Market</a>
           <a href="/freelance">Policy &amp; Evidence Desk</a>
           <a href="/live">2-Device Legacy Room</a>
           <a href="/static/judge_report.html" target="_blank">Judge Verification Report</a>
         </div>
       </details>
-      <button type="button" class="pill" id="themeToggle" aria-label="Toggle light mode">☀️ Light</button>
-      <button type="button" class="pill" id="authStatusBtn">Account</button>
     </nav>
   </header>
 
   <main class="container">
-    <!-- VIEW 1: CLIENT STEP 1 LANDING + OPTIONAL DISCOVERY -->
+    <!-- VIEW 1: AI-FIRST MINIMAL CLIENT HOMEPAGE -->
     <section id="viewBrowse">
-      <div class="hero v2-hero">
-        <div class="badge" style="margin-bottom:10px;">STEP 1 — DESCRIBE &nbsp;·&nbsp; STEP 2 — NEGOTIATE &nbsp;·&nbsp; STEP 3 — REVIEW</div>
-        <h1>What would you like to get done?</h1>
-        <p class="hint" style="margin-top:0;">Describe your project, budget, deadline, and must-haves. TruNego automatically retrieves eligible freelancers, runs autonomous negotiations, and recommends your best deal.</p>
-        <div class="nl-hero-box">
-          <textarea id="homeNlInput" rows="2" placeholder='e.g. "I need an e-commerce website within ₹21,000, delivered in 14 days. Payment integration is compulsory."'></textarea>
-          <div class="row" style="justify-content:space-between; margin-top:10px;">
-            <div class="row">
-              <button type="button" class="pill" id="homeNlMicBtn" aria-label="Voice input for requirement">🎙️ Speak</button>
+      <div class="ai-home-wrap">
+        <div class="tri-stepper" id="homeTriStepper" aria-label="Negotiation steps">
+          <span class="tri-step active" data-step="1"><span class="tri-num">01</span> Describe</span>
+          <span class="tri-sep"></span>
+          <span class="tri-step" data-step="2"><span class="tri-num">02</span> AI Negotiates</span>
+          <span class="tri-sep"></span>
+          <span class="tri-step" data-step="3"><span class="tri-num">03</span> Review Deal</span>
+        </div>
+
+        <div class="hero-minimal">
+          <span class="eyebrow">AI-POWERED FREELANCE NEGOTIATION</span>
+          <h1>Your project. Your budget.<br><span class="ai-gradient">Let AI negotiate for you.</span></h1>
+          <p class="hero-sub">Find freelancers, negotiate project terms and reach a fair agreement with one request.</p>
+        </div>
+
+        <div class="ai-composer" id="aiComposer">
+          <textarea id="homeNlInput" rows="2" aria-label="Describe your freelance project and budget" placeholder='I need an e-commerce website within ₹21,000, delivered in 14 days. Payment integration is compulsory.'></textarea>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <button type="button" class="mic-btn" id="homeNlMicBtn" aria-label="Voice input for project requirement" aria-pressed="false">
+                <svg id="homeMicIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                <span id="homeMicLabel">Speak</span>
+              </button>
+              <div id="homeWave" class="waveform hidden" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
               <span id="homeNlStatus" class="hint" aria-live="polite"></span>
             </div>
-            <button type="button" class="pill primary" id="homeGoBtn">Negotiate for Me</button>
+            <button type="button" class="pill primary go-btn" id="homeGoBtn">
+              <span id="homeGoLabel">Negotiate for Me</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            </button>
           </div>
         </div>
-        <div id="homeClarify" class="sim-hil hidden" style="margin-top:12px;"></div>
-        <div class="row" style="margin-top:12px; justify-content:space-between;">
-          <span class="hint">Prefer browsing individual services? Open <strong>Browse Services</strong> below.</span>
-          <button type="button" class="pill" id="heroPublish">I am a Freelancer</button>
+
+        <p class="privacy-note">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Your private budget stays confidential.</span>
+        </p>
+
+        <div id="liveChipsBar" class="chips-grid hidden" aria-live="polite">
+          <label class="extract-chip"><span>Project</span><input id="chipProject" maxlength="120" placeholder="Project scope"></label>
+          <label class="extract-chip"><span>Budget (₹)</span><input id="chipBudget" type="number" min="500" placeholder="21000"></label>
+          <label class="extract-chip"><span>Deadline (days)</span><input id="chipDeadline" type="number" min="1" max="365" placeholder="14"></label>
+          <label class="extract-chip"><span>Must-haves &amp; flexibility</span><input id="chipFlex" maxlength="180" placeholder="Payment integration required"></label>
+        </div>
+
+        <div id="homeClarify" class="clarify-inline hidden"></div>
+
+        <div class="example-chips" id="exampleChips" role="group" aria-label="Sample project prompts">
+          <button type="button" class="example-pill" data-sample="I need an e-commerce website within ₹21,000, delivered in 14 days. Minimum 7 pages acceptable, payment integration is compulsory.">Website Development</button>
+          <button type="button" class="example-pill" data-sample="I need a startup brand identity and logo design within ₹9,000, delivered in 5 days with vector files.">Logo Design</button>
+          <button type="button" class="example-pill" data-sample="I need high-retention YouTube video editing within ₹6,000, delivered in 4 days with captions.">Video Editing</button>
+          <button type="button" class="example-pill" data-sample="I need a cross-platform mobile app MVP within ₹32,000, delivered in 14 days. Authentication is compulsory.">Mobile App Development</button>
         </div>
       </div>
 
-      <details id="browseDiscoveryBox" class="adv-box" style="margin-top:18px;">
-        <summary>Browse Services &amp; Ask TruNego (Optional Catalog Discovery)</summary>
-        <div class="search-bar" style="margin-top:14px;">
+      <details id="browseDiscoveryBox" class="discovery-details">
+        <summary>Explore Freelancers</summary>
+        <div class="search-bar" style="margin-top:16px;">
           <input id="searchInput" type="search" placeholder="Search services (e.g. React, UI/UX, Video, SEO)...">
           <button type="button" class="pill primary" id="searchBtn">Search</button>
         </div>
@@ -70,7 +119,7 @@
           </div>
           <div class="rag-bar">
             <input id="ragInput" placeholder="Ask e.g. Which web developers offer services below ₹25,000?">
-            <button type="button" class="pill" id="ragMicBtn" aria-label="Voice input for marketplace assistant" aria-pressed="false">🎙️ Voice</button>
+            <button type="button" class="pill" id="ragMicBtn" aria-label="Voice input for marketplace assistant" aria-pressed="false">Voice</button>
             <button type="button" class="pill primary" id="ragAskBtn">Ask TruNego</button>
           </div>
           <p id="ragVoiceStatus" class="hint" style="margin:6px 0 0;" aria-live="polite"></p>
@@ -94,10 +143,17 @@
 
     <!-- VIEW 2B: INTERACTIVE LIVE NEGOTIATION SIMULATOR (v2 3-Step Flow) -->
     <section id="viewSimulator" class="hidden">
+      <div class="tri-stepper" id="simTriStepper" aria-label="Negotiation steps">
+        <span class="tri-step done" data-step="1"><span class="tri-num">01</span> Describe</span>
+        <span class="tri-sep"></span>
+        <span class="tri-step active" data-step="2"><span class="tri-num">02</span> AI Negotiates</span>
+        <span class="tri-sep"></span>
+        <span class="tri-step" data-step="3"><span class="tri-num">03</span> Review Deal</span>
+      </div>
       <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
         <button type="button" class="pill" id="simBackBtn">← Back</button>
         <div class="row">
-          <span class="badge">STEP 2 &amp; 3 · LIVE TRUNEGO NEGOTIATION SIMULATOR</span>
+          <span class="badge">LIVE TRUNEGO NEGOTIATION</span>
         </div>
       </div>
 

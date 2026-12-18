@@ -5,7 +5,10 @@ const inr = (n) => (n == null ? "—" : `₹${Number(n).toLocaleString("en-IN")}
 function applyTheme(light) {
   document.documentElement.classList.toggle("light", light);
   const btn = $("themeToggle");
-  if (btn) btn.textContent = light ? "🌙 Dark" : "☀️ Light";
+  if (btn) {
+    btn.setAttribute("aria-label", light ? "Switch to dark mode" : "Switch to light mode");
+    btn.setAttribute("title", light ? "Switch to dark mode" : "Switch to light mode");
+  }
 }
 applyTheme(localStorage.getItem("truwork_theme") === "light");
 $("themeToggle").onclick = () => {
@@ -123,10 +126,19 @@ function stopPolling() {
   }
 }
 
+function setTriStep(stepNum) {
+  document.querySelectorAll(".tri-stepper .tri-step").forEach((el) => {
+    const n = Number(el.dataset.step);
+    el.classList.toggle("active", n === stepNum);
+    el.classList.toggle("done", n < stepNum);
+  });
+}
+
 function applyRoleUI() {
   const role = STATE.user ? (STATE.profile?.role || "client") : "guest";
   $("navClient").classList.toggle("hidden", role !== "client");
   $("navFreelancer").classList.toggle("hidden", role !== "freelancer");
+  if ($("navHomeBtn")) $("navHomeBtn").classList.toggle("hidden", !STATE.user);
   if ($("navNotifs")) $("navNotifs").classList.toggle("hidden", !STATE.user);
   if ($("heroCompareBtn")) $("heroCompareBtn").classList.toggle("hidden", role === "freelancer");
   $("heroPublish").classList.toggle("hidden", role === "client");
@@ -152,10 +164,13 @@ async function refreshMe() {
   STATE.user = data.user;
   STATE.profile = data.profile;
   const btn = $("authStatusBtn");
+  const av = $("navAvatar");
   if (STATE.user) {
     btn.textContent = `${STATE.user.name} (${STATE.profile?.role || "client"})`;
+    if (av) av.textContent = (STATE.user.name || "U").trim().slice(0, 1).toUpperCase();
   } else {
     btn.textContent = "Account";
+    if (av) av.textContent = "T";
   }
   applyRoleUI();
   refreshNotificationsBadge();
@@ -182,7 +197,12 @@ function openAuth(signup = false) {
   $("authDialog").showModal();
 }
 
-$("authStatusBtn").onclick = () => openAuth(false);
+if ($("openAccountMenuBtn")) {
+  $("openAccountMenuBtn").onclick = () => {
+    if ($("profileMenu")) $("profileMenu").open = false;
+    openAuth(false);
+  };
+}
 $("closeAuthDlg").onclick = () => $("authDialog").close();
 $("dlgSwitch").onclick = () => openAuth(!STATE.signingUp);
 
@@ -446,6 +466,11 @@ function renderWhyTruNegoHtml(why) {
 
 function renderV2Simulator(view) {
   STATE.currentNegId = view.neg_id;
+  setTriStep(
+    ["PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"].includes(view.status)
+      ? 3
+      : 2
+  );
   $("simTitle").textContent = `${view.service_title} (${view.neg_id})`;
   if ($("simSuitableBadge")) {
     const cnt = STATE.lastSuitableCount || 1;
@@ -1660,10 +1685,90 @@ $("serviceForm").onsubmit = async (e) => {
   }
 };
 
-// ------------------------------------------------------------ Step 1 Home Auto-Negotiate ---
+// ------------------------------------------------------------ Step 1 Home Auto-Negotiate & Live Extraction ---
+let _extractSeq = 0;
+let _extractTimer = null;
+const _dirtyChips = new Set();
+
+["chipProject", "chipBudget", "chipDeadline", "chipFlex"].forEach((cid) => {
+  const el = $(cid);
+  if (el) el.addEventListener("input", () => _dirtyChips.add(cid));
+});
+
+function autoResizeHomeInput() {
+  const ta = $("homeNlInput");
+  if (!ta) return;
+  ta.style.height = "auto";
+  ta.style.height = `${Math.min(180, Math.max(54, ta.scrollHeight))}px`;
+}
+
+async function runLiveExtraction() {
+  const ta = $("homeNlInput");
+  if (!ta) return;
+  const snapshot = ta.value.trim();
+  if (snapshot.length < 5) {
+    if ($("liveChipsBar")) $("liveChipsBar").classList.add("hidden");
+    return;
+  }
+  const seq = ++_extractSeq;
+  try {
+    const res = await api("/api/v2/brief/extract", { body: { text: snapshot, use_llm: false } });
+    if (seq !== _extractSeq || ta.value.trim() !== snapshot) return; // drop stale response
+    const ex = res.extracted || {};
+    if ($("liveChipsBar")) $("liveChipsBar").classList.remove("hidden");
+    if ($("homeClarify")) $("homeClarify").classList.add("hidden");
+    if (!_dirtyChips.has("chipProject") && $("chipProject")) $("chipProject").value = ex.work_summary || "";
+    if (!_dirtyChips.has("chipBudget") && $("chipBudget")) $("chipBudget").value = ex.max_budget || "";
+    if (!_dirtyChips.has("chipDeadline") && $("chipDeadline")) $("chipDeadline").value = ex.max_days || "";
+    if (!_dirtyChips.has("chipFlex") && $("chipFlex")) {
+      const mList = (ex.mandatory_deliverables || []).join(", ");
+      $("chipFlex").value = mList || ex.flexible_summary || "";
+    }
+  } catch (e) {
+    if (seq !== _extractSeq || ta.value.trim() !== snapshot) return;
+    if ($("liveChipsBar")) $("liveChipsBar").classList.remove("hidden");
+    if ($("homeClarify") && snapshot.length > 10) {
+      $("homeClarify").classList.remove("hidden");
+      $("homeClarify").innerHTML = `<span>${esc(e.message)} You can also enter your budget directly in the <strong>Budget (₹)</strong> chip above.</span>`;
+    }
+  }
+}
+
+if ($("homeNlInput")) {
+  $("homeNlInput").addEventListener("input", () => {
+    autoResizeHomeInput();
+    clearTimeout(_extractTimer);
+    _extractTimer = setTimeout(runLiveExtraction, 380);
+  });
+  $("homeNlInput").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      $("homeGoBtn")?.click();
+    }
+  });
+}
+
+document.querySelectorAll("#exampleChips .example-pill").forEach((btn) => {
+  btn.onclick = () => {
+    _dirtyChips.clear();
+    if ($("homeNlInput")) {
+      $("homeNlInput").value = btn.dataset.sample || "";
+      autoResizeHomeInput();
+      runLiveExtraction();
+      $("homeNlInput").focus();
+    }
+  };
+});
+
 async function runHomeNegotiateAuto(extraBudget = null) {
   const instr = ($("homeNlInput")?.value || "").trim();
-  if (!instr && !extraBudget) {
+  const chipBudget = Number($("chipBudget")?.value || 0) || null;
+  const chipDays = Number($("chipDeadline")?.value || 0) || null;
+  const chipProject = ($("chipProject")?.value || "").trim() || null;
+  const chipFlex = ($("chipFlex")?.value || "").trim() || null;
+  const finalBudget = extraBudget ? Number(extraBudget) : chipBudget;
+
+  if (!instr && !finalBudget) {
     $("homeNlStatus").textContent = "Describe what you want to get done first.";
     return;
   }
@@ -1676,10 +1781,16 @@ async function runHomeNegotiateAuto(extraBudget = null) {
     return openAuth(false);
   }
   $("homeClarify").classList.add("hidden");
-  $("homeNlStatus").textContent = "Understanding requirements & matching eligible AI agents...";
+  $("homeNlStatus").textContent = "Retrieving eligible freelancers & initiating autonomous negotiation...";
+  if ($("homeGoBtn")) $("homeGoBtn").disabled = true;
+  if ($("homeGoLabel")) $("homeGoLabel").textContent = "Negotiating...";
   try {
     const payload = { instruction: instr, provider: "auto", sync: false };
-    if (extraBudget) payload.max_budget = Number(extraBudget);
+    if (finalBudget) payload.max_budget = finalBudget;
+    if (chipDays) payload.max_days = chipDays;
+    if (chipProject) payload.work_summary = chipProject;
+    if (chipFlex) payload.compromise_notes = chipFlex;
+
     const res = await api("/api/v2/negotiate-auto", { body: payload });
     STATE.lastAlternatives = res.alternatives || [];
     STATE.lastSuitableCount = res.suitable_count || 1;
@@ -1701,13 +1812,18 @@ async function runHomeNegotiateAuto(extraBudget = null) {
       </div>
     `;
     $("homeClarifyGo").onclick = () => runHomeNegotiateAuto($("homeClarifyBudget").value);
+  } finally {
+    if ($("homeGoBtn")) $("homeGoBtn").disabled = false;
+    if ($("homeGoLabel")) $("homeGoLabel").textContent = "Negotiate for Me";
   }
 }
 
 if ($("homeGoBtn")) $("homeGoBtn").onclick = () => runHomeNegotiateAuto(null);
 if ($("navBrowseOpt")) {
   $("navBrowseOpt").onclick = () => {
+    if ($("profileMenu")) $("profileMenu").open = false;
     showView("viewBrowse");
+    setTriStep(1);
     const det = $("browseDiscoveryBox");
     if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth" }); }
   };
@@ -1844,10 +1960,70 @@ $("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag
   };
 })("ragMicBtn", "ragInput", "ragVoiceStatus");
 (function wireBriefVoice() {
+  const homeBtn = $("homeNlMicBtn");
+  const homeLabel = $("homeMicLabel");
+  const homeWave = $("homeWave");
+  const homeStatus = $("homeNlStatus");
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (homeBtn && homeStatus) {
+    if (!SR) {
+      homeBtn.disabled = true;
+      homeStatus.textContent = "Voice unavailable in this browser.";
+    } else {
+      let rec = null;
+      let listening = false;
+      const stop = () => { if (rec && listening) try { rec.stop(); } catch { /* ignore */ } };
+      window.addEventListener("pagehide", stop);
+      homeBtn.onclick = () => {
+        if (listening) { stop(); return; }
+        rec = new SR();
+        rec.lang = "en-IN";
+        rec.interimResults = true;
+        const base = $("homeNlInput").value.trim();
+        let finalText = base ? base + " " : "";
+        rec.onstart = () => {
+          listening = true;
+          homeBtn.classList.add("recording");
+          homeBtn.setAttribute("aria-pressed", "true");
+          if (homeLabel) homeLabel.textContent = "Stop";
+          if (homeWave) homeWave.classList.remove("hidden");
+          homeStatus.textContent = "Listening...";
+        };
+        rec.onresult = (ev) => {
+          let interim = "";
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const t = ev.results[i][0].transcript;
+            if (ev.results[i].isFinal) finalText += t + " ";
+            else interim += t;
+          }
+          $("homeNlInput").value = (finalText + interim).trim();
+          autoResizeHomeInput();
+        };
+        rec.onerror = (ev) => {
+          homeStatus.textContent = ev.error === "not-allowed"
+            ? "Microphone permission denied. Type your requirement instead."
+            : (ev.error === "no-speech" ? "No speech detected." : `Voice error: ${ev.error}`);
+        };
+        rec.onend = () => {
+          listening = false;
+          homeBtn.classList.remove("recording");
+          homeBtn.setAttribute("aria-pressed", "false");
+          if (homeLabel) homeLabel.textContent = "Speak";
+          if (homeWave) homeWave.classList.add("hidden");
+          if ($("homeNlInput").value.trim()) {
+            homeStatus.textContent = "Review or edit your prompt before clicking Negotiate for Me.";
+            runLiveExtraction();
+          }
+        };
+        rec.start();
+      };
+    }
+  }
+
   const wireSimpleVoice = (btnId, inputId, statusId, onDone) => {
     const btn = $(btnId);
     const status = $(statusId);
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!btn || !status) return;
     if (!SR) { btn.disabled = true; return; }
     btn.onclick = () => {
@@ -1864,10 +2040,9 @@ $("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag
     };
   };
   wireSimpleVoice("nlBriefMicBtn", "nlBriefInput", "nlBriefStatus");
-  wireSimpleVoice("homeNlMicBtn", "homeNlInput", "homeNlStatus");
   wireSimpleVoice("flNlMicBtn", "flNlInput", "flClarify", autoExtractFreelancerNl);
 })();
-document.querySelector('.nav button[data-view="browse"]').onclick = () => { showView("viewBrowse"); loadServices(); };
+document.querySelector('.nav button[data-view="browse"]').onclick = () => { showView("viewBrowse"); setTriStep(1); loadServices(); };
 
 (async function init() {
   const meta = await api("/api/marketplace/meta");

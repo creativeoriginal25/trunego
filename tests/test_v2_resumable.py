@@ -389,8 +389,8 @@ def test_simplified_3step_client_and_atomic_freelancer_ux():
     paid = cl.post(f"/api/marketplace/projects/{pid}/payment/sandbox-complete").json()
     assert paid["project"]["status"] == "project_confirmed"
 
-    # 6. Simplified HTML hooks present
+    # 6. Simplified AI-first HTML hooks present
     page = cl.get("/marketplace").text
-    for expected in ("What would you like to get done?", "What service do you offer?", "Negotiate for Me", "Activate My AI Agent", "Your AI agent is active.", "Demo Lab"):
+    for expected in ("Your project. Your budget.", "Let AI negotiate for you.", "Explore Freelancers", "What service do you offer?", "Negotiate for Me", "Activate My AI Agent", "Your AI agent is active.", "Demo Lab"):
         assert expected in page
 

@@ -355,7 +355,8 @@ class ExtractIn(BaseModel):
 
 @router.post("/brief/extract")
 def extract_brief(body: ExtractIn, request: Request):
-    _need_user(request)
+    if body.use_llm:
+        _need_user(request)
     try:
         res = nl_parser.extract_client_brief(body.text, use_llm=body.use_llm and bool(config.GEMINI_API_KEY))
     except ValueError as e:
@@ -858,11 +859,13 @@ def activate_freelancer_agent(body: FreelancerActivateIn, request: Request):
 class AutoNegotiateIn(BaseModel):
     instruction: str = Field(default="", max_length=1500)
     service_id: Optional[int] = None
+    work_summary: Optional[str] = Field(default=None, max_length=200)
     max_budget: Optional[int] = Field(default=None, ge=500, le=10_000_000)
     max_days: Optional[int] = Field(default=None, ge=1, le=365)
     target_units: Optional[int] = Field(default=None, ge=1, le=200)
     min_units: Optional[int] = Field(default=None, ge=1, le=200)
     mandatory_deliverables: Optional[list[str]] = None
+    compromise_notes: Optional[str] = Field(default=None, max_length=240)
     priority: Optional[Literal["scope", "price", "speed"]] = None
     provider: Literal["auto", "mock", "gemini"] = "auto"
     sync: bool = False
@@ -891,7 +894,7 @@ def client_negotiate_auto(body: AutoNegotiateIn, request: Request):
         raise HTTPException(422, "Describe what you would like done and include your maximum budget (INR).")
 
     brief = {
-        "work_summary": (extracted.get("work_summary") or instr or "Custom freelance project")[:200],
+        "work_summary": (body.work_summary or extracted.get("work_summary") or instr or "Custom freelance project")[:200],
         "max_budget": int(body.max_budget or extracted["max_budget"]),
         "max_days": int(body.max_days or extracted.get("max_days", 14)),
         "target_units": int(body.target_units or extracted.get("target_units", 10)),
@@ -900,6 +903,7 @@ def client_negotiate_auto(body: AutoNegotiateIn, request: Request):
         "support_days": int(extracted.get("support_days", 7)),
         "priority": body.priority or extracted.get("priority", "scope"),
         "mandatory_deliverables": body.mandatory_deliverables if body.mandatory_deliverables is not None else extracted.get("mandatory_deliverables", []),
+        "compromise_notes": (body.compromise_notes or "").strip(),
         "persona": "balanced",
     }
     if brief["min_units"] > brief["target_units"]:
