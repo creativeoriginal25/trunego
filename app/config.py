@@ -27,3 +27,8 @@ SITE_ORIGIN = os.getenv("SITE_ORIGIN", "").strip().rstrip("/")
 # SQLite file for optional accounts and saved negotiation history.
 DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "trunego.db"))
 SITE_CONTACT_EMAIL = os.getenv("SITE_CONTACT_EMAIL", "truenego.official@gmail.com").strip()
+
+# Razorpay Test Mode (sandbox payments for TruWork marketplace)
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()

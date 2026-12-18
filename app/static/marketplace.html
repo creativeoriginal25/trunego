@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TruWork — Freelance Marketplace Powered by TruNego</title>
+  <link rel="stylesheet" href="/static/marketplace.css">
+  <script src="https://checkout.razorpay.com/v1/checkout.js" async></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/marketplace">
+      <span>TruWork</span>
+      <span class="brand-badge">Powered by TruNego</span>
+    </a>
+    <nav class="nav" aria-label="Marketplace navigation">
+      <button type="button" data-view="browse" class="active">Browse Services</button>
+      <button type="button" data-view="clientDash" id="navClient">Client Dashboard</button>
+      <button type="button" data-view="freelancerDash" id="navFreelancer">Freelancer Dashboard</button>
+      <a href="/live">TruNego Arena</a>
+      <button type="button" class="pill" id="authStatusBtn">Sign in</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- VIEW 1: HOME & BROWSE SERVICES -->
+    <section id="viewBrowse">
+      <div class="hero">
+        <h1>Hire Freelancers Without Awkward Price Haggling.</h1>
+        <p>Browse verified freelance services, set your private budget &amp; terms, and let <strong>TruNego</strong> AI agents negotiate a fair deal—followed by an electronic agreement and Razorpay sandbox checkout.</p>
+        <div class="row">
+          <button type="button" class="pill primary" id="heroExplore">Explore Services</button>
+          <button type="button" class="pill" id="heroPublish">Publish a Service (Freelancer)</button>
+        </div>
+      </div>
+
+      <div class="search-bar">
+        <input id="searchInput" type="search" placeholder="Search services (e.g. React, UI/UX, Video, SEO)...">
+        <button type="button" class="pill primary" id="searchBtn">Search</button>
+      </div>
+      <div class="cats" id="catChips"></div>
+      <div class="grid" id="servicesGrid"></div>
+    </section>
+
+    <!-- VIEW 2: SERVICE DETAILS & FREELANCER PROFILE -->
+    <section id="viewService" class="hidden">
+      <button type="button" class="pill" id="backToBrowse">← Back to services</button>
+      <div class="two-col" style="margin-top: 16px;">
+        <div class="panel" id="serviceDetailPanel"></div>
+        <div class="panel" id="freelancerProfilePanel"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: PROJECT WORKSPACE (NEGOTIATION -> DEAL -> AGREEMENT -> PAYMENT) -->
+    <section id="viewProject" class="hidden">
+      <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+        <button type="button" class="pill" id="backToDash">← Back to dashboard</button>
+        <span class="badge">Powered by TruNego Multi-Agent Engine</span>
+      </div>
+      <div class="stepper" id="projectStepper"></div>
+      <div id="projectHeader" class="panel"></div>
+
+      <!-- Negotiation Arena -->
+      <div id="negSection" class="two-col">
+        <div class="panel">
+          <h3>Your Private Requirements</h3>
+          <p class="hint">Your walk-away limit is strictly private and enforced by TruNego code guardrails.</p>
+          <div id="joinBox" class="hidden" style="margin: 12px 0;">
+            <button type="button" class="pill primary" id="joinNegBtn">Join Negotiation as Freelancer</button>
+          </div>
+          <form id="briefForm">
+            <label for="bMode">Negotiator</label>
+            <select id="bMode"><option value="ai">My TruNego AI Agent</option><option value="human">Negotiate Myself</option></select>
+            <label for="bPersona">Agent Style</label>
+            <select id="bPersona"><option value="friendly">Friendly</option><option value="tough">Tough</option><option value="deadline">Deadline-driven</option></select>
+            <label for="bLimit" id="bLimitLabel">Secret Walk-away Limit (INR)</label>
+            <input id="bLimit" type="number" min="100" required>
+            <label for="bOpening">Preferred Opening Offer (INR)</label>
+            <input id="bOpening" type="number" min="100">
+            <label for="bTarget">Ideal Target Price (INR)</label>
+            <input id="bTarget" type="number" min="100">
+            <label for="bScope">Scope Preference</label>
+            <input id="bScope" maxlength="120" placeholder="e.g. Full responsive web app + deployment">
+            <label for="bDeadline">Delivery Deadline Preference</label>
+            <input id="bDeadline" maxlength="120" placeholder="e.g. 10 days">
+            <label for="bRevisions">Revisions Preference</label>
+            <input id="bRevisions" maxlength="120" placeholder="e.g. 3 revision rounds">
+            <label for="bPayTerms">Payment Terms</label>
+            <input id="bPayTerms" maxlength="120" placeholder="e.g. 100% upon mutual agreement">
+            <label for="bSupport">Support Period</label>
+            <input id="bSupport" maxlength="120" placeholder="e.g. 14 days post-delivery">
+            <button type="submit" class="pill primary" id="readyBtn" style="margin-top: 14px; width: 100%;">Submit Private Brief &amp; Ready</button>
+          </form>
+          <p class="error" id="negErr"></p>
+        </div>
+
+        <div class="panel">
+          <div class="row" style="justify-content: space-between;">
+            <h3>Live Negotiation Arena</h3>
+            <span class="badge" id="roomStatusBadge">lobby</span>
+          </div>
+          <p class="hint" id="inviteLine"></p>
+          <div class="chat" id="negChat"></div>
+          <div id="humanMoveBox" class="hidden" style="margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px;">
+            <label for="hmOffer">Your Offer (INR)</label>
+            <input id="hmOffer" type="number" min="100">
+            <label for="hmMsg">Message</label>
+            <input id="hmMsg" maxlength="300" placeholder="Write your counter-offer...">
+            <div class="row" style="margin-top: 10px;">
+              <button type="button" class="pill primary" id="hmSendOffer">Send Offer</button>
+              <button type="button" class="pill ok" id="hmAccept">Accept Current Offer</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Deal Summary & Fairness Report -->
+      <div id="dealSection" class="panel hidden"></div>
+
+      <!-- Electronic Agreement -->
+      <div id="agreementSection" class="panel hidden"></div>
+
+      <!-- Razorpay Payment Checkout -->
+      <div id="paymentSection" class="panel hidden"></div>
+    </section>
+
+    <!-- VIEW 4: CLIENT DASHBOARD -->
+    <section id="viewClientDash" class="hidden">
+      <div class="panel">
+        <div class="row" style="justify-content: space-between;">
+          <div>
+            <h2>Client Dashboard</h2>
+            <p class="hint">Track your negotiations, electronic agreements, and sandbox payments.</p>
+          </div>
+          <button type="button" class="pill primary" id="clientBrowseBtn">+ Hire New Service</button>
+        </div>
+      </div>
+      <div id="clientProjectsList"></div>
+    </section>
+
+    <!-- VIEW 5: FREELANCER DASHBOARD -->
+    <section id="viewFreelancerDash" class="hidden">
+      <div class="two-col">
+        <div class="panel">
+          <h3>Freelancer Profile</h3>
+          <form id="profileForm">
+            <label for="pHeadline">Professional Headline</label>
+            <input id="pHeadline" maxlength="120" placeholder="e.g. Full-Stack Python & React Developer">
+            <label for="pSkills">Skills (comma-separated)</label>
+            <input id="pSkills" placeholder="React, FastAPI, SQLite, UI/UX">
+            <label for="pRate">Hourly Rate (INR)</label>
+            <input id="pRate" type="number" min="100">
+            <label for="pBio">Bio</label>
+            <textarea id="pBio" maxlength="800"></textarea>
+            <button type="submit" class="pill primary" style="margin-top: 12px;">Save Freelancer Profile</button>
+          </form>
+          <p class="hint" id="profMsg"></p>
+        </div>
+
+        <div class="panel">
+          <h3>Publish a New Service</h3>
+          <form id="serviceForm">
+            <label for="sTitle">Service Title</label>
+            <input id="sTitle" required maxlength="120" placeholder="e.g. Custom FastAPI & React SaaS MVP">
+            <label for="sCat">Category</label>
+            <select id="sCat">
+              <option value="web-dev">Web Development</option>
+              <option value="ui-ux">UI/UX Design</option>
+              <option value="app-dev">App Development</option>
+              <option value="graphic-design">Graphic Design</option>
+              <option value="video-editing">Video Editing</option>
+              <option value="digital-marketing">Digital Marketing</option>
+            </select>
+            <div class="two-col">
+              <div><label for="sPrice">Listed Price (INR)</label><input id="sPrice" type="number" min="500" required></div>
+              <div><label for="sDays">Delivery Days</label><input id="sDays" type="number" min="1" value="7" required></div>
+            </div>
+            <div class="two-col">
+              <div><label for="sRevs">Revisions</label><input id="sRevs" type="number" min="0" value="2"></div>
+              <div><label for="sSup">Support Days</label><input id="sSup" type="number" min="0" value="7"></div>
+            </div>
+            <label for="sDesc">Description</label>
+            <textarea id="sDesc" required minlength="10" placeholder="Describe deliverables, tech stack, and process..."></textarea>
+            <button type="submit" class="pill primary" style="margin-top: 12px;">Publish Service</button>
+          </form>
+          <p class="hint" id="svcMsg"></p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>My Published Services</h3>
+        <div id="myServicesList" class="grid"></div>
+      </div>
+      <div class="panel">
+        <h3>Incoming Client Projects &amp; Negotiations</h3>
+        <div id="freelancerProjectsList"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- AUTH & ROLE DIALOG -->
+  <dialog id="authDialog">
+    <div class="row" style="justify-content: space-between;">
+      <h2 id="authDlgTitle" style="margin: 0;">Sign in to TruWork</h2>
+      <button type="button" class="pill" id="closeAuthDlg">×</button>
+    </div>
+    <p class="hint">Uses TruNego's secure SQLite accounts and session cookies.</p>
+    <div id="authSignedOut">
+      <div id="dlgNameWrap" class="hidden">
+        <label for="dlgName">Full Name</label>
+        <input id="dlgName" maxlength="60">
+        <label for="dlgRole">Account Role</label>
+        <select id="dlgRole">
+          <option value="client">Client (Hire freelancers)</option>
+          <option value="freelancer">Freelancer (Publish services &amp; accept projects)</option>
+        </select>
+      </div>
+      <label for="dlgEmail">Email</label>
+      <input id="dlgEmail" type="email" maxlength="120">
+      <label for="dlgPass">Password</label>
+      <input id="dlgPass" type="password" maxlength="200">
+      <div class="row" style="margin-top: 14px;">
+        <button type="button" class="pill primary" id="dlgSubmit">Sign in</button>
+        <button type="button" class="pill" id="dlgSwitch">New here? Create account</button>
+      </div>
+    </div>
+    <div id="authSignedIn" class="hidden">
+      <p id="dlgUserSummary"></p>
+      <label for="switchRoleSelect">Active Marketplace Role</label>
+      <select id="switchRoleSelect">
+        <option value="client">Client</option>
+        <option value="freelancer">Freelancer</option>
+      </select>
+      <div class="row" style="margin-top: 14px;">
+        <button type="button" class="pill primary" id="saveRoleBtn">Update Role</button>
+        <button type="button" class="pill danger" id="dlgLogoutBtn">Sign out</button>
+      </div>
+    </div>
+    <p class="error" id="dlgErr"></p>
+  </dialog>
+
+  <script src="/static/marketplace.js"></script>
+</body>
+</html>

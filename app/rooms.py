@@ -283,13 +283,21 @@ def create_room(role: str, item: str, max_rounds: int, provider: Optional[str], 
     return room, token
 
 
-def join_room(code: str, user_id: Optional[int] = None) -> tuple[Room, str, str]:
+def join_room(code: str, user_id: Optional[int] = None, expected_role: Optional[str] = None) -> tuple[Room, str, str]:
     room = get_room(code)
     with room.lock:
-        free = [r for r in ROLES if not room.sides[r].joined]
-        if not free:
-            raise RoomError(409, "This room already has both sides")
-        role, token = free[0], secrets.token_urlsafe(24)
+        if expected_role is not None:
+            if expected_role not in ROLES:
+                raise RoomError(422, "Invalid room role")
+            if room.sides[expected_role].joined:
+                raise RoomError(409, f"The {expected_role} side is already taken")
+            role = expected_role
+        else:
+            free = [r for r in ROLES if not room.sides[r].joined]
+            if not free:
+                raise RoomError(409, "This room already has both sides")
+            role = free[0]
+        token = secrets.token_urlsafe(24)
         room.sides[role].token = token
         room.sides[role].user_id = user_id
         _record(room)
