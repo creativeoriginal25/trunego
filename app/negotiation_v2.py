@@ -563,15 +563,17 @@ async def stream_v2_negotiation(neg_id: str, request: Request):
             )
             if sig != last_sig:
                 last_sig = sig
-                if view["status"] in ("PROPOSAL_READY", "NO_DEAL"):
-                    _persist_v2_artifacts(neg_id)
+                if view["status"] in ("PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED", "NO_DEAL"):
+                    if view["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+                        _persist_v2_artifacts(neg_id)
                     view["why_trunego"] = build_why_trunego(json.loads(row["client_brief_json"]), view.get("proposal"), row["service_id"])
                 yield f"data: {json.dumps(view, ensure_ascii=False, default=str)}\n\n"
             elif idx > 0 and idx % 30 == 0:
                 yield ": keepalive\n\n"
-            if view["status"] in ("PROPOSAL_READY", "NO_DEAL", "CANCELLED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"):
+            if view["status"] in ("NO_DEAL", "CANCELLED", "PROJECT_CONFIRMED"):
                 break
-            await asyncio.sleep(0.45 if view["status"] in eng.WAITING_STATES else 0.35)
+            idle_state = view["status"] in eng.WAITING_STATES or view["status"] in ("PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING")
+            await asyncio.sleep(0.5 if idle_state else 0.35)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 

@@ -163,106 +163,146 @@
       </div>
     </section>
 
-    <!-- VIEW 2B: INTERACTIVE LIVE NEGOTIATION SIMULATOR (v2 3-Step Flow) -->
+    <!-- VIEW 2B: INTERACTIVE LIVE NEGOTIATION SIMULATOR & DEAL REVIEW (v2 3-Step Flow) -->
     <section id="viewSimulator" class="hidden">
-      <div class="tri-stepper" id="simTriStepper" aria-label="Negotiation steps">
-        <span class="tri-step done" data-step="1"><span class="tri-num">01</span> Describe</span>
-        <span class="tri-sep"></span>
-        <span class="tri-step active" data-step="2"><span class="tri-num">02</span> AI Negotiates</span>
-        <span class="tri-sep"></span>
-        <span class="tri-step" data-step="3"><span class="tri-num">03</span> Review Deal</span>
-      </div>
-      <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
-        <button type="button" class="pill" id="simBackBtn">← Back</button>
-        <div class="row">
-          <span class="badge">LIVE TRUNEGO NEGOTIATION</span>
-        </div>
-      </div>
-
-      <!-- TOP BAR -->
-      <div class="panel sim-topbar" id="simTopBar">
-        <div>
-          <h2 id="simTitle" style="margin:0 0 4px;">Negotiation Simulator</h2>
-          <div class="row">
-            <span class="badge" id="simSuitableBadge">1 Suitable Freelancer</span>
-            <span class="badge" id="simModeBadge">One-to-One</span>
-            <span class="badge" id="simStatusBadge">CREATED</span>
-            <span class="badge" id="simRoundBadge">Round 0 / 5</span>
-            <span class="badge" id="simElapsedBadge">0.0s</span>
-            <span class="badge" id="simProviderBadge">provider</span>
+      <div class="sim-shell">
+        <div class="sim-stepper-wrap">
+          <div class="tri-stepper" id="simTriStepper" aria-label="Negotiation steps">
+            <span class="tri-step done" data-step="1"><span class="tri-num">01</span> Describe</span>
+            <span class="tri-sep"></span>
+            <span class="tri-step active" data-step="2"><span class="tri-num">02</span> AI Negotiates</span>
+            <span class="tri-sep"></span>
+            <span class="tri-step" data-step="3"><span class="tri-num">03</span> Review Deal</span>
           </div>
         </div>
-        <div class="row">
-          <button type="button" class="pill" id="simPauseBtn">Pause</button>
-          <button type="button" class="pill primary hidden" id="simResumeBtn">Resume</button>
-          <button type="button" class="pill danger" id="simStopBtn">Stop</button>
-        </div>
-      </div>
 
-      <!-- STEP 3 REVIEW PROPOSAL (Automatically displayed when ready) -->
-      <div id="simProposalBox" class="panel hidden"></div>
-
-      <!-- LIVE SPLIT WORKSPACE: CLIENT AGENT | CONVERGENCE GRAPH | FREELANCER AGENT -->
-      <div class="sim-grid">
-        <div class="panel sim-agent" id="simClientPanel">
-          <div class="row" style="justify-content:space-between;">
-            <strong style="color:var(--buyer);">Client AI Agent</strong>
-            <span class="badge" id="simClientStrategy">Waiting</span>
-          </div>
-          <div class="sim-price" id="simClientOffer">—</div>
-          <p class="hint" id="simClientTerms">No public offer yet.</p>
-          <p class="hint" id="simClientActivity" style="color:var(--buyer);"></p>
-          <div id="simClientDecision" class="sim-decision-box"></div>
-          <div id="simClientBounds" class="sim-bounds"></div>
+        <div class="sim-nav-row">
+          <button type="button" class="sim-btn-ghost" id="simBackBtn">← Back</button>
+          <span class="sim-provider-pill" id="simProviderBadge">Offline · Rule-based</span>
         </div>
 
-        <div class="panel sim-center">
-          <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-            <strong>Live Price Convergence Graph</strong>
-            <span class="badge" id="simGapBadge">Gap: —</span>
+        <!-- ACTIVE NEGOTIATION & HUMAN AUTHORIZATION STAGE -->
+        <div id="simActiveStage">
+          <div class="sim-card sim-header-card" id="simTopBar">
+            <div>
+              <h2 class="sim-project-title" id="simTitle">Negotiation</h2>
+              <div class="sim-status-row">
+                <span class="sim-status-dot live" id="simStatusDot" aria-hidden="true"></span>
+                <span id="simStatusBadge">Your AI is negotiating</span>
+                <span id="simRoundBadge">Round 1 of 5</span>
+              </div>
+            </div>
+            <div class="sim-header-actions">
+              <button type="button" class="sim-btn-ghost" id="simPauseBtn">Pause</button>
+              <button type="button" class="sim-btn-ghost hidden" id="simResumeBtn">Resume Negotiation</button>
+              <button type="button" class="sim-btn-ghost" id="simStopBtn">Stop</button>
+              <button type="button" class="sim-link-subtle" id="simDetailsJumpBtn">See negotiation details</button>
+            </div>
           </div>
-          <p class="hint" style="margin:0 0 8px;">Blue: Client offers · Orange: Freelancer asks · Green: Proposal · Private limits stay hidden.</p>
-          <div id="simGraphWrap" class="sim-graph-wrap"></div>
+
           <div id="simInlineStatus" class="sim-inline-status hidden" role="status" aria-live="polite"></div>
-          <div id="simHilBox" class="sim-hil hidden"></div>
+
+          <!-- UNIFIED OFFER COMPARISON -->
+          <div class="sim-card sim-compare-card" id="simCompareCard">
+            <div class="sim-side left">
+              <div class="sim-agent-label client">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                <span>Client Agent</span>
+              </div>
+              <div class="sim-price-hero" id="simClientOffer">—</div>
+              <div class="sim-price-sub" id="simClientSub">Current offer</div>
+              <div class="sim-terms-sub" id="simClientTerms">Preparing terms…</div>
+            </div>
+
+            <div class="sim-gap-col">
+              <svg class="sim-exchange-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              <div class="sim-gap-text" id="simGapBadge">Exchanging offers</div>
+              <div class="sim-conv-track" aria-hidden="true"><div class="sim-conv-fill" id="simConvFill" style="width:20%;"></div></div>
+            </div>
+
+            <div class="sim-side right">
+              <div class="sim-agent-label freelancer">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                <span>Freelancer Agent</span>
+              </div>
+              <div class="sim-price-hero" id="simFreelancerAsk">—</div>
+              <div class="sim-price-sub" id="simFreelancerSub">Current asking price</div>
+              <div class="sim-terms-sub" id="simFreelancerTerms">Reviewing policy…</div>
+            </div>
+          </div>
+
+          <!-- HUMAN-IN-THE-LOOP AUTHORIZATION PANEL -->
+          <div id="simHilBox" class="sim-hil-card hidden"></div>
+
+          <!-- LIVE CONVERSATIONAL STREAM -->
+          <div class="sim-card sim-chat-card" id="simChatCard">
+            <div class="sim-activity-line">
+              <span class="sim-typing-dots hidden" id="simTypingDots" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span id="simLiveActivityText">Your agent is reviewing the requirements…</span>
+            </div>
+            <div class="sim-chat-stream" id="simChatStream"></div>
+            <div class="sim-chat-toggle hidden" id="simChatToggleWrap">
+              <button type="button" class="sim-link-subtle" id="simExpandChatBtn">View full conversation</button>
+            </div>
+          </div>
         </div>
 
-        <div class="panel sim-agent" id="simFreelancerPanel">
-          <div class="row" style="justify-content:space-between;">
-            <strong style="color:var(--seller);">Freelancer AI Agent</strong>
-            <span class="badge" id="simFreelancerStrategy">Waiting</span>
-          </div>
-          <div class="sim-price" id="simFreelancerAsk">—</div>
-          <p class="hint" id="simFreelancerTerms">No public quote yet.</p>
-          <p class="hint" id="simFreelancerActivity" style="color:var(--seller);"></p>
-          <div id="simFreelancerDecision" class="sim-decision-box"></div>
-          <div id="simFreelancerBounds" class="sim-bounds"></div>
+        <!-- STEP 3: PROPOSAL & DEAL REVIEW STAGE (replaces active dashboard when proposal is ready) -->
+        <div id="simProposalBox" class="hidden"></div>
+
+        <!-- NO-DEAL / CANCELLED STAGE -->
+        <div id="simNoDealBox" class="hidden"></div>
+
+        <!-- PROGRESSIVE DISCLOSURE ACCORDIONS (collapsed by default; open state preserved across SSE) -->
+        <div class="sim-accordions" id="simAccordions">
+          <details class="sim-acc" id="accHowNegotiated">
+            <summary>How your AI negotiated</summary>
+            <div class="sim-acc-body">
+              <div>
+                <h4 style="margin:0 0 8px;">Price convergence</h4>
+                <div id="simGraphWrap" class="sim-graph-wrap"></div>
+              </div>
+              <div>
+                <h4 style="margin:0 0 8px;">Round-by-round offers</h4>
+                <div id="simRoundsTableWrap" style="overflow-x:auto;"></div>
+              </div>
+              <div>
+                <h4 style="margin:0 0 8px;">Complete conversation</h4>
+                <div id="simTimeline" class="sim-chat-stream"></div>
+              </div>
+              <div id="simHumanInterventionsWrap" class="hidden">
+                <h4 style="margin:0 0 8px;">Human decisions</h4>
+                <div id="simHumanInterventions" class="hint"></div>
+              </div>
+            </div>
+          </details>
+
+          <details class="sim-acc" id="accWhyDeal">
+            <summary>Why this deal?</summary>
+            <div class="sim-acc-body">
+              <div id="simTermsCompare"></div>
+              <div id="simWhyBox" class="hidden"></div>
+              <div id="simFairnessBox"></div>
+            </div>
+          </details>
+
+          <details class="sim-acc" id="accEvidence">
+            <summary>Evidence &amp; reports</summary>
+            <div class="sim-acc-body">
+              <div class="row" id="simEvidenceBtns"></div>
+              <div id="simTechMetaGrid" class="sim-tech-grid"></div>
+              <div>
+                <h4 style="margin:0 0 8px;">Guardrail validation</h4>
+                <div id="simGuardrails" class="hint">All published offers verified inside authorized limits.</div>
+              </div>
+              <div>
+                <h4 style="margin:0 0 8px;">Technical activity log</h4>
+                <div id="simActivities" class="sim-activities"></div>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
-
-      <!-- LIVE AGENT ACTIVITY + EXPANDABLE TECHNICAL DETAILS -->
-      <div class="panel" style="margin-bottom:16px;">
-        <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-          <strong>Live Agent Activity</strong>
-          <div class="row" id="simEvidenceBtns"></div>
-        </div>
-        <div id="simActivities" class="sim-activities"></div>
-      </div>
-
-      <details class="adv-box" style="margin-bottom:18px;">
-        <summary>Transcript, Strategy Details, Comparison &amp; Guardrail Log</summary>
-        <div id="simWhyBox" style="margin-top:12px;"></div>
-        <div class="two-col" style="margin-top:12px;">
-          <div>
-            <h4>Negotiation Transcript</h4>
-            <div id="simTimeline" class="chat"></div>
-          </div>
-          <div>
-            <h4>Guardrail Audit Log</h4>
-            <div id="simGuardrails" class="hint">All published turns validated within owner limits.</div>
-          </div>
-        </div>
-      </details>
     </section>
 
     <!-- VIEW 2C: 1-TO-MANY COMPARISON TABLE -->

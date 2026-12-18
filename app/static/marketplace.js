@@ -18,8 +18,9 @@ $("themeToggle").onclick = () => {
 };
 
 const V2_TERMINAL_STATUSES = new Set([
-  "PROPOSAL_READY", "NO_DEAL", "CANCELLED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED",
+  "PROPOSAL_READY", "NO_DEAL", "CANCELLED", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED",
 ]);
+const V2_STREAM_STOP_STATUSES = new Set(["NO_DEAL", "CANCELLED", "PROJECT_CONFIRMED"]);
 
 let STATE = {
   user: null,
@@ -45,6 +46,13 @@ let STATE = {
   hilSubmittingNegId: null,
   hilSubmittingApprovalId: null,
   simInlineNotice: null,
+  simChatExpanded: false,
+  simLastClientPrice: null,
+  simLastFreelancerPrice: null,
+  simLastChatKey: "",
+  simLastResultKey: "",
+  simLastAccKey: "",
+  simProjectSnapshot: null,
   flSummary: null,
   handlingPopState: false,
   signingUp: false,
@@ -222,10 +230,16 @@ function stopPolling() {
 }
 
 function setTriStep(stepNum) {
+  const checkSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
   document.querySelectorAll(".tri-stepper .tri-step").forEach((el) => {
     const n = Number(el.dataset.step);
+    const done = n < stepNum;
     el.classList.toggle("active", n === stepNum);
-    el.classList.toggle("done", n < stepNum);
+    el.classList.toggle("done", done);
+    const numEl = el.querySelector(".tri-num");
+    if (numEl) {
+      numEl.innerHTML = done ? checkSvg : `0${n}`;
+    }
   });
 }
 
@@ -530,89 +544,338 @@ function renderConvergenceSvg(view) {
   `;
 }
 
-function renderWhyTruNegoHtml(why) {
+function renderWhyTruNegoHtml(why, viewerRole = "client") {
   if (!why) return "";
   const a = why.option_a_lowest_fixed;
   const b = why.option_b_lowest_compliant;
   const c = why.option_c_negotiated;
+  const isFl = viewerRole === "freelancer";
+  const cExplain = c
+    ? (isFl
+      ? `Agreed at ${inr(c.price)} for ${c.scope_units} pages delivered in ${c.delivery_days} days.`
+      : c.explanation)
+    : "Authorized limits were protected on both sides.";
+  const headline = isFl
+    ? (c ? `Proposed project fee: ${inr(c.price)}` : "Fixed listings vs negotiated outcome")
+    : (why.headline || "Comparison");
   return `
     <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-      <h3 style="margin:0;">Why TruNego? (Fixed Listings vs Negotiated Outcome)</h3>
-      <span class="badge ok">${esc(why.headline || "Comparison")}</span>
+      <h4 style="margin:0;">Fixed listings vs negotiated outcome</h4>
+      <span class="hint">${esc(headline)}</span>
     </div>
     <div class="grid" style="grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));">
       <div class="rag-card">
-        <strong>Option A · Lowest Fixed Price</strong>
+        <strong>Lowest Fixed Price</strong>
         <div>${a ? `${esc(a.service_title)} (${inr(a.price)} · ${a.delivery_days}d)` : "—"}</div>
-        <span class="hint">${a ? (a.meets_brief_without_negotiation ? "Meets brief initially" : "Does not meet every brief constraint without negotiation") : ""}</span>
+        <span class="hint">${a ? (a.meets_brief_without_negotiation ? "Meets requirements initially" : "Did not meet every requirement without negotiation") : ""}</span>
       </div>
       <div class="rag-card">
-        <strong>Option B · Lowest Compliant Quote</strong>
+        <strong>Lowest Initially Compliant</strong>
         <div>${b ? `${esc(b.service_title)} (${inr(b.price)} · ${b.delivery_days}d)` : "None without negotiation"}</div>
-        <span class="hint">${b ? "Satisfied all constraints before negotiation" : "No fixed listing matched your budget & deadline as-is"}</span>
+        <span class="hint">${b ? "Matched all requirements as-is" : "No fixed listing matched every requirement initially"}</span>
       </div>
       <div class="rag-card" style="border-color:var(--won);">
-        <strong>Option C · TruNego Proposal</strong>
-        <div>${c ? `${inr(c.price)} · ${c.scope_units} pages · ${c.delivery_days}d · ${c.revisions} rev` : "No agreement reached yet"}</div>
-        <span class="hint">${c ? esc(c.explanation) : "Hard limits protected on both sides."}</span>
+        <strong>TruNego Negotiated Proposal</strong>
+        <div>${c ? `${inr(c.price)} · ${c.scope_units} pages · ${c.delivery_days}d · ${c.revisions} rev` : "No agreement reached"}</div>
+        <span class="hint">${esc(cExplain)}</span>
       </div>
     </div>
   `;
 }
 
+function humanStatusText(status, paused, viewerRole) {
+  if (paused) return "Negotiation paused";
+  switch (status) {
+    case "CREATED":
+    case "VALIDATING":
+      return "Preparing your AI agent";
+    case "RESUMING":
+      return "Resuming negotiation";
+    case "NEGOTIATING":
+      return "Your AI is negotiating";
+    case "WAITING_FOR_CLIENT":
+      return viewerRole === "client" ? "Waiting for your decision" : "Waiting for the client's decision";
+    case "WAITING_FOR_FREELANCER":
+      return viewerRole === "freelancer" ? "Waiting for your decision" : "Waiting for the freelancer's decision";
+    case "PROPOSAL_READY":
+      return "Your proposal is ready";
+    case "APPROVED":
+      return "Approval received";
+    case "AGREEMENT_GENERATED":
+      return "Agreement ready to sign";
+    case "SIGNED":
+      return "Agreement signed";
+    case "PAYMENT_PENDING":
+      return "Payment pending";
+    case "PROJECT_CONFIRMED":
+      return "Your project is confirmed";
+    case "NO_DEAL":
+      return "No agreement reached";
+    case "CANCELLED":
+      return "Negotiation stopped";
+    default:
+      return "AI agents are negotiating";
+  }
+}
+
+function humanStrategyText(strategy) {
+  const map = {
+    multi_issue_negotiation: "Balancing price and project requirements",
+    progressive_concession: "Adjusting the offer gradually",
+    reciprocal_concession: "Responding to the other agent's offer",
+    scope_price_tradeoff: "Adjusting optional work to reduce the price",
+    deadline_concession: "Adjusting delivery timeline",
+    conditional_offer: "Proposing flexible terms",
+    human_in_the_loop: "Requesting human authorization",
+    walk_away: "Respecting authorized limits",
+  };
+  return map[String(strategy || "").toLowerCase()] || "Evaluating available options";
+}
+
+function humanProviderLabel(view) {
+  const turns = view.turns || [];
+  const used = String(view.provider_used || "");
+  if (turns.some((t) => t.execution_mode === "live_gemini")) return "Live AI · Gemini";
+  if (turns.some((t) => t.execution_mode === "rule_fallback") || used.includes("fallback")) return "Rule-based fallback";
+  if (used === "mock" || used.includes("mock") || turns.every((t) => t.execution_mode === "offline_simulation")) {
+    return "Offline · Rule-based";
+  }
+  if (used.startsWith("gemini")) return "Live AI · Gemini";
+  return "Offline · Rule-based";
+}
+
+function humanActivityLine(view) {
+  if (view.paused) return "Negotiation paused by participant.";
+  if (view.status === "WAITING_FOR_CLIENT") {
+    return view.viewer_role === "client"
+      ? "Paused — waiting for your permission to proceed."
+      : "Waiting for the client's decision...";
+  }
+  if (view.status === "WAITING_FOR_FREELANCER") {
+    return view.viewer_role === "freelancer"
+      ? "Paused — waiting for your authorization to proceed."
+      : "Waiting for the freelancer's response...";
+  }
+  if (view.status === "RESUMING") return "Owner decision recorded — resuming negotiation...";
+  const lastAct = (view.activities || []).slice(-1)[0]?.label || "";
+  if (lastAct.includes("Evaluating latest offer (client)")) return "Your agent is reviewing the freelancer's offer...";
+  if (lastAct.includes("Evaluating latest offer (freelancer)")) return "Waiting for the freelancer's response...";
+  if (lastAct.includes("Checking owner constraints")) return "Checking the delivery and scope requirements...";
+  if (lastAct.includes("Applying concession")) return "Comparing available packages and pricing...";
+  if (lastAct.includes("Understanding client")) return "Reviewing project requirements...";
+  if (lastAct.includes("Retrieving authorized")) return "Loading service policy and delivery options...";
+  return "Your AI is exploring a fair agreement...";
+}
+
+function buildFactualDealBullets(view) {
+  const prop = view.proposal;
+  if (!prop) return [];
+  const turns = view.turns || [];
+  const firstFl = turns.find((t) => t.role === "freelancer");
+  const origPrice = Number(view.listed_price || firstFl?.offer_price || prop.price);
+  const origUnits = Number(firstFl?.scope_units || prop.units);
+  const origDays = Number(firstFl?.delivery_days || prop.days);
+  const isFl = view.viewer_role === "freelancer";
+
+  const bullets = [];
+  const scopeChanged = prop.units < origUnits;
+  const daysExtended = prop.days > origDays;
+  const priceDiff = origPrice - prop.price;
+
+  if (scopeChanged) {
+    bullets.push(
+      isFl
+        ? `Adjusted deliverables from ${origUnits} pages to ${prop.units} pages to align with the offer.`
+        : `Reduced the scope from ${origUnits} pages to ${prop.units} pages to fit your budget.`
+    );
+  }
+  if (daysExtended) {
+    bullets.push(`Extended delivery timeline from ${origDays} days to ${prop.days} days.`);
+  }
+  if (!scopeChanged && !daysExtended && priceDiff > 0) {
+    bullets.push(
+      isFl
+        ? `Agreed at ${inr(prop.price)} (${inr(priceDiff)} below listed quote).`
+        : `Reduced the listed price by ${inr(priceDiff)}.`
+    );
+  } else if (priceDiff > 0 && (scopeChanged || daysExtended)) {
+    bullets.push(`Adjusted total fee to ${inr(prop.price)} alongside the updated package terms.`);
+  } else if (priceDiff === 0) {
+    bullets.push(`Matched the listed fee of ${inr(prop.price)}.`);
+  }
+
+  if (!scopeChanged) {
+    bullets.push(`Kept the full ${prop.units}-page scope intact.`);
+  }
+  const roundsUsed = Math.max(1, Number(view.round || 1));
+  bullets.push(`Reached a proposal in ${roundsUsed} ${roundsUsed === 1 ? "round" : "rounds"}.`);
+  return bullets.slice(0, 3);
+}
+
+function buildSafeNoDealReasons(view) {
+  const raw = String(view.reason || "").toLowerCase();
+  const reasons = [];
+  if (raw.includes("deadline") || raw.includes("delivery")) reasons.push("The delivery deadline could not be met.");
+  if (raw.includes("scope") || raw.includes("mandatory") || raw.includes("revision") || raw.includes("support")) {
+    reasons.push("The required project scope or commitments were incompatible.");
+  }
+  if (raw.includes("walk away") || raw.includes("limit") || raw.includes("round") || !reasons.length) {
+    reasons.push("No authorized price agreement was possible within both parties' limits.");
+  }
+  return reasons;
+}
+
+function renderChatBubbleHtml(t, isFull = false) {
+  const isClient = t.role === "client";
+  const who = isClient ? "Client Agent" : "Freelancer Agent";
+  return `
+    <div class="sim-bubble-row ${isClient ? "client" : "freelancer"}" data-turn-key="${t.round}-${t.role}">
+      <div class="sim-bubble-meta ${isClient ? "client" : "freelancer"}">${who} · Round ${t.round}</div>
+      <div class="sim-bubble">
+        <div>${esc(t.public_message)}</div>
+        <div class="sim-bubble-terms">${inr(t.offer_price)} · ${t.scope_units} pages · ${t.delivery_days} days · ${t.revisions} rev</div>
+        ${isFull ? `<div class="hint" style="margin-top:4px; font-size:12px;">${esc(humanStrategyText(t.strategy))}</div>` : ""}
+      </div>
+    </div>
+  `;
+}
+
+async function syncSimulatorProjectDetail(projectId, expectedNegId) {
+  if (!projectId) return;
+  try {
+    const { project } = await api(`/api/marketplace/projects/${projectId}`);
+    if (STATE.currentNegId !== expectedNegId) return;
+    const prevKey = STATE.simProjectSnapshot ? `${STATE.simProjectSnapshot.id}:${STATE.simProjectSnapshot.status}:${STATE.simProjectSnapshot.agreement?.status}` : "";
+    const nextKey = `${project.id}:${project.status}:${project.agreement?.status}`;
+    STATE.simProjectSnapshot = project;
+    if (prevKey !== nextKey) {
+      const freshView = await api(`/api/v2/negotiations/${encodeURIComponent(expectedNegId)}`);
+      if (STATE.currentNegId === expectedNegId) renderV2Simulator(freshView);
+    }
+  } catch { /* ignore */ }
+}
+
 function renderV2Simulator(view) {
+  const switchingNeg = STATE.currentNegId !== view.neg_id;
+  if (switchingNeg) {
+    STATE.simChatExpanded = false;
+    STATE.simLastClientPrice = null;
+    STATE.simLastFreelancerPrice = null;
+    STATE.simLastChatKey = "";
+    STATE.simLastResultKey = "";
+    STATE.simLastAccKey = "";
+    STATE.simProjectSnapshot = null;
+  }
   STATE.currentNegId = view.neg_id;
   STATE.currentNegStatus = view.status;
-  setTriStep(
-    ["PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"].includes(view.status)
-      ? 3
-      : 2
-  );
-  $("simTitle").textContent = `${view.service_title} (${view.neg_id})`;
-  if ($("simSuitableBadge")) {
-    const cnt = STATE.lastSuitableCount || 1;
-    $("simSuitableBadge").textContent = `${cnt} Suitable Freelancer${cnt === 1 ? "" : "s"} Found`;
-  }
-  $("simModeBadge").textContent = view.mode === "one_to_many" ? "One-to-Many" : "One-to-One";
-  $("simStatusBadge").textContent = view.paused ? "PAUSED" : view.status;
-  $("simRoundBadge").textContent = `Round ${view.round} / ${view.max_rounds}`;
-  const elapsedS = view.fairness?.elapsed_ms ? (view.fairness.elapsed_ms / 1000).toFixed(1) : "Live";
-  $("simElapsedBadge").textContent = `${elapsedS}${typeof elapsedS === "string" && elapsedS === "Live" ? "" : "s"}`;
-  $("simProviderBadge").textContent = `AI: ${view.provider_used}`;
 
-  const terminal = V2_TERMINAL_STATUSES.has(view.status);
+  const isProposalStage = ["PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"].includes(view.status);
+  const isNoDealStage = view.status === "NO_DEAL" || view.status === "CANCELLED";
+  const isProjectConfirmed = view.status === "PROJECT_CONFIRMED" || STATE.simProjectSnapshot?.status === "project_confirmed";
+
+  setTriStep(isProjectConfirmed ? 4 : (isProposalStage ? 3 : 2));
+
+  $("simTitle").textContent = view.service_title || "Project Negotiation";
+  $("simProviderBadge").textContent = humanProviderLabel(view);
+
+  // Stage visibility: proposal / no-deal cleanly replaces the active negotiation workspace
+  if ($("simActiveStage")) $("simActiveStage").classList.toggle("hidden", isProposalStage || isNoDealStage);
+  if ($("simProposalBox")) $("simProposalBox").classList.toggle("hidden", !isProposalStage);
+  if ($("simNoDealBox")) $("simNoDealBox").classList.toggle("hidden", !isNoDealStage);
+
   const waitingHil = view.status === "WAITING_FOR_CLIENT" || view.status === "WAITING_FOR_FREELANCER";
+  const terminal = V2_TERMINAL_STATUSES.has(view.status);
+
+  // Header status dot, human label, round progress, and controls
+  const dotEl = $("simStatusDot");
+  if (dotEl) {
+    dotEl.className = "sim-status-dot " + (
+      view.paused ? "paused" :
+      waitingHil ? "waiting" :
+      isNoDealStage ? "err" : "live"
+    );
+  }
+  $("simStatusBadge").textContent = humanStatusText(view.status, view.paused, view.viewer_role);
+  $("simRoundBadge").textContent = view.round > 0 ? `· Round ${view.round} of ${view.max_rounds}` : "";
+
   $("simPauseBtn").classList.toggle("hidden", terminal || waitingHil || view.paused);
   $("simResumeBtn").classList.toggle("hidden", terminal || waitingHil || !view.paused);
   $("simStopBtn").classList.toggle("hidden", terminal);
 
-  const lastClient = [...(view.turns || [])].reverse().find((t) => t.role === "client");
-  const lastFl = [...(view.turns || [])].reverse().find((t) => t.role === "freelancer");
+  if ($("simDetailsJumpBtn")) {
+    $("simDetailsJumpBtn").onclick = () => {
+      const acc = $("accHowNegotiated");
+      if (acc) {
+        acc.open = true;
+        acc.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+  }
 
-  $("simClientOffer").textContent = lastClient ? inr(lastClient.offer_price) : "—";
-  $("simClientStrategy").textContent = lastClient ? lastClient.strategy : "Preparing";
+  // Unified Offer Comparison
+  const turns = view.turns || [];
+  const lastClient = [...turns].reverse().find((t) => t.role === "client");
+  const lastFl = [...turns].reverse().find((t) => t.role === "freelancer");
+
+  const cPrice = lastClient ? lastClient.offer_price : null;
+  const fPrice = lastFl ? lastFl.offer_price : view.listed_price;
+
+  const cPriceEl = $("simClientOffer");
+  if (cPriceEl) {
+    cPriceEl.textContent = cPrice != null ? inr(cPrice) : "—";
+    if (cPrice != null && STATE.simLastClientPrice !== null && STATE.simLastClientPrice !== cPrice) {
+      cPriceEl.classList.remove("flash");
+      void cPriceEl.offsetWidth;
+      cPriceEl.classList.add("flash");
+    }
+    STATE.simLastClientPrice = cPrice;
+  }
+  if ($("simClientSub")) $("simClientSub").textContent = lastClient ? "Current offer" : "Preparing offer";
   $("simClientTerms").textContent = lastClient
-    ? `${lastClient.scope_units} pages · ${lastClient.delivery_days}d delivery · ${lastClient.revisions} rev · ${lastClient.support_days}d support`
-    : "Reviewing requirements...";
-  $("simClientDecision").textContent = lastClient ? lastClient.decision_summary : "Your client agent protects your confidential budget cap.";
-  $("simClientBounds").textContent = view.viewer_role === "client"
-    ? `Your private cap: ${inr(view.your_private_bounds?.max_budget)} · Min ${view.your_private_bounds?.min_units}p · Max ${view.your_private_bounds?.max_days}d`
-    : "Client private limits are confidential.";
+    ? `${lastClient.scope_units} pages · ${lastClient.delivery_days} days`
+    : "Reviewing your requirements";
 
-  $("simFreelancerAsk").textContent = lastFl ? inr(lastFl.offer_price) : inr(view.listed_price);
-  $("simFreelancerStrategy").textContent = lastFl ? lastFl.strategy : "Policy loaded";
+  const fPriceEl = $("simFreelancerAsk");
+  if (fPriceEl) {
+    fPriceEl.textContent = fPrice != null ? inr(fPrice) : "—";
+    if (fPrice != null && STATE.simLastFreelancerPrice !== null && STATE.simLastFreelancerPrice !== fPrice) {
+      fPriceEl.classList.remove("flash");
+      void fPriceEl.offsetWidth;
+      fPriceEl.classList.add("flash");
+    }
+    STATE.simLastFreelancerPrice = fPrice;
+  }
+  if ($("simFreelancerSub")) $("simFreelancerSub").textContent = lastFl ? "Current asking price" : "Listed starting price";
   $("simFreelancerTerms").textContent = lastFl
-    ? `${lastFl.scope_units} pages · ${lastFl.delivery_days}d delivery · ${lastFl.revisions} rev · ${lastFl.support_days}d support`
-    : "Evaluating compatibility against saved policy...";
-  $("simFreelancerDecision").textContent = lastFl ? lastFl.decision_summary : "Freelancer agent protects confidential minimum fee.";
-  $("simFreelancerBounds").textContent = view.viewer_role === "freelancer"
-    ? `Your private floor: ${inr(view.your_private_bounds?.floor)} · Listed ${inr(view.your_private_bounds?.quote)}`
-    : "Freelancer private floor is confidential.";
+    ? `${lastFl.scope_units} pages · ${lastFl.delivery_days} days`
+    : "Reviewing service terms";
 
   const gap = view.convergence?.comparable_gap;
-  $("simGapBadge").textContent = gap == null ? "Packages differ" : `Comparable gap: ${inr(gap)}`;
-  $("simGraphWrap").innerHTML = renderConvergenceSvg(view);
+  if ($("simGapBadge")) {
+    if (!lastClient || !lastFl) {
+      $("simGapBadge").textContent = "Exchanging offers";
+    } else if (gap == null) {
+      $("simGapBadge").textContent = "Different packages under discussion";
+    } else if (gap <= 0) {
+      $("simGapBadge").textContent = "Offers aligned";
+    } else {
+      $("simGapBadge").textContent = `${inr(gap)} apart`;
+    }
+  }
+  if ($("simConvFill")) {
+    let pct = 18;
+    if (lastClient && lastFl) {
+      if (gap == null) pct = 50;
+      else if (gap <= 0) pct = 100;
+      else {
+        const ref = Math.max(1, Number(view.listed_price || fPrice || 25000));
+        pct = Math.max(18, Math.min(96, Math.round((1 - Math.min(gap, ref) / ref) * 100)));
+      }
+    }
+    $("simConvFill").style.width = `${pct}%`;
+  }
 
+  // Human-in-the-Loop Authorization Panel
   const awaitingMyDecision =
     (view.status === "WAITING_FOR_CLIENT" && view.viewer_role === "client") ||
     (view.status === "WAITING_FOR_FREELANCER" && view.viewer_role === "freelancer");
@@ -622,17 +885,10 @@ function renderV2Simulator(view) {
     && view.pending_approval.for_role === view.viewer_role
   ) ? view.pending_approval : null;
 
-  if (!pend || (STATE.hilSubmitting && (STATE.hilSubmittingNegId !== view.neg_id || STATE.hilSubmittingApprovalId !== pend.approval_id))) {
-    if (!pend) {
-      STATE.hilSubmitting = false;
-      STATE.hilSubmittingNegId = null;
-      STATE.hilSubmittingApprovalId = null;
-    }
-  }
-  if (STATE.simInlineNotice && STATE.simInlineNotice.negId === view.neg_id && (terminal || awaitingMyDecision)) {
-    if (terminal && view.status !== "NO_DEAL" && view.status !== "PROPOSAL_READY") {
-      STATE.simInlineNotice = null;
-    }
+  if (!pend) {
+    STATE.hilSubmitting = false;
+    STATE.hilSubmittingNegId = null;
+    STATE.hilSubmittingApprovalId = null;
   }
 
   const inlineEl = $("simInlineStatus");
@@ -642,15 +898,15 @@ function renderV2Simulator(view) {
     if (STATE.simInlineNotice && STATE.simInlineNotice.negId === view.neg_id) {
       noticeText = STATE.simInlineNotice.text;
       noticeKind = STATE.simInlineNotice.kind || "";
-      if (view.status === "NEGOTIATING" || view.status === "PROPOSAL_READY") {
+      if (view.status === "NEGOTIATING" || isProposalStage) {
         STATE.simInlineNotice = null;
       }
     } else if (view.status === "WAITING_FOR_CLIENT" && view.viewer_role !== "client") {
-      noticeText = "Waiting for the client's human-in-the-loop decision before negotiation can resume.";
+      noticeText = "Waiting for the client's decision before continuing.";
     } else if (view.status === "WAITING_FOR_FREELANCER" && view.viewer_role !== "freelancer") {
-      noticeText = "Waiting for the freelancer's authorization decision before negotiation can resume.";
+      noticeText = "Waiting for the freelancer's decision before continuing.";
     } else if (view.status === "RESUMING") {
-      noticeText = "Owner decision recorded — resuming autonomous negotiation...";
+      noticeText = "Decision recorded — resuming negotiation…";
     }
     if (noticeText) {
       inlineEl.textContent = noticeText;
@@ -672,21 +928,42 @@ function renderV2Simulator(view) {
     if (!sameCard) {
       hilBox.dataset.approvalId = pend.approval_id;
       hilBox.dataset.negId = view.neg_id;
+      const hilTitle = isClientHil ? "Your AI needs your permission" : "A client is interested in your service";
+      const hilDesc = isClientHil
+        ? (pend.over_by > 0
+          ? `The current offer is ${inr(pend.over_by)} above your approved budget. How would you like to proceed?`
+          : `The closest available package (${pend.scope_units} pages, ${pend.delivery_days} days) is ${inr(pend.offer_price)}. How would you like to proceed?`)
+        : "The requested package requires a change to your authorized pricing. Would you like to adjust it?";
+
       hilBox.innerHTML = `
-        <strong>${esc(pend.title)}</strong>
-        <p style="margin:6px 0 10px;">${esc(pend.message)}</p>
-        <div class="row">
+        <h3 class="sim-hil-title">${esc(hilTitle)}</h3>
+        <p class="sim-hil-desc">${esc(hilDesc)}</p>
+        <div class="sim-hil-actions">
           ${isClientHil ? `
-            <input id="hilNewBudget" type="number" value="${esc(pend.offer_price || "")}" style="width:140px; margin:0;" aria-label="New budget">
-            <button type="button" class="pill primary" id="hilIncreaseBtn">Increase Budget</button>
-            <button type="button" class="pill" id="hilScopeBtn">Adjust Optional Scope</button>
+            <button type="button" class="sim-btn-primary" id="hilRevealIncreaseBtn">Increase Budget</button>
+            <button type="button" class="sim-btn-ghost" id="hilScopeBtn">Adjust Optional Scope</button>
+            <button type="button" class="sim-btn-ghost" id="hilKeepBtn">Keep My Budget</button>
           ` : `
-            <input id="hilNewFloor" type="number" value="${esc(Math.max(500, (pend.offer_price || 15000) - 1000))}" style="width:140px; margin:0;" aria-label="New floor">
-            <button type="button" class="pill primary" id="hilFloorBtn">Revise Minimum Fee</button>
+            <button type="button" class="sim-btn-primary" id="hilRevealFloorBtn">Revise Minimum Fee</button>
+            <button type="button" class="sim-btn-ghost" id="hilKeepBtn">Keep My Current Rate</button>
           `}
-          <button type="button" class="pill" id="hilKeepBtn">Keep My Current Limit</button>
-          <button type="button" class="pill danger" id="hilWalkBtn">Walk Away</button>
+          <button type="button" class="sim-btn-ghost" style="border-color:rgba(248,113,113,0.4); color:var(--err);" id="hilWalkBtn">Walk Away</button>
         </div>
+        ${isClientHil ? `
+          <div id="hilBudgetInputWrap" class="sim-hil-inline-input hidden">
+            <label for="hilNewBudget" style="margin:0; font-size:13px; color:var(--muted);">New maximum budget (INR)</label>
+            <input id="hilNewBudget" type="number" min="500" value="${esc(pend.offer_price || "")}" aria-label="New budget">
+            <button type="button" class="sim-btn-primary" id="hilIncreaseBtn">Confirm Budget</button>
+            <button type="button" class="sim-btn-ghost" id="hilCancelAmtBtn">Cancel</button>
+          </div>
+        ` : `
+          <div id="hilFloorInputWrap" class="sim-hil-inline-input hidden">
+            <label for="hilNewFloor" style="margin:0; font-size:13px; color:var(--muted);">New minimum fee (INR)</label>
+            <input id="hilNewFloor" type="number" min="500" value="${esc(Math.max(500, (pend.offer_price || 15000) - 1000))}" aria-label="New minimum fee">
+            <button type="button" class="sim-btn-primary" id="hilFloorBtn">Confirm Minimum Fee</button>
+            <button type="button" class="sim-btn-ghost" id="hilCancelAmtBtn">Cancel</button>
+          </div>
+        `}
         <div id="hilActionStatus" class="sim-hil-status hidden" role="status" aria-live="polite"></div>
       `;
 
@@ -707,17 +984,10 @@ function renderV2Simulator(view) {
 
       const sendHil = async (decision, extra = {}) => {
         if (STATE.hilSubmitting) return;
-        if (decision === "increase_budget") {
+        if (decision === "increase_budget" || decision === "revise_floor") {
           const amt = Number(extra.new_amount);
           if (!Number.isFinite(amt) || amt < 500) {
-            setHilBusy(false, "Enter a valid new budget amount (at least ₹500).", true);
-            return;
-          }
-        }
-        if (decision === "revise_floor") {
-          const amt = Number(extra.new_amount);
-          if (!Number.isFinite(amt) || amt < 500) {
-            setHilBusy(false, "Enter a valid revised minimum fee (at least ₹500).", true);
+            setHilBusy(false, "Enter a valid amount of at least ₹500.", true);
             return;
           }
         }
@@ -736,10 +1006,10 @@ function renderV2Simulator(view) {
           STATE.hilSubmittingApprovalId = null;
           if (STATE.currentNegId !== view.neg_id) return;
           STATE.simInlineNotice = updated.status === "RESUMING"
-            ? { negId: updated.neg_id, text: "Decision saved — resuming autonomous negotiation...", kind: "info" }
+            ? { negId: updated.neg_id, text: "Decision saved — resuming negotiation…", kind: "info" }
             : null;
           renderV2Simulator(updated);
-          if (!V2_TERMINAL_STATUSES.has(updated.status)) {
+          if (!V2_STREAM_STOP_STATUSES.has(updated.status)) {
             startV2Stream(updated.neg_id);
           }
           refreshNotificationsBadge();
@@ -751,22 +1021,40 @@ function renderV2Simulator(view) {
             try {
               const latest = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}`);
               if (STATE.currentNegId !== view.neg_id) return;
-              const infoMsg = e.message || "This approval decision has already been processed. Showing latest negotiation state.";
+              const infoMsg = e.message || "This decision has already been processed. Showing the latest state.";
               STATE.simInlineNotice = { negId: view.neg_id, text: infoMsg, kind: "warn" };
               renderV2Simulator(latest);
-              if (!V2_TERMINAL_STATUSES.has(latest.status)) {
+              if (!V2_STREAM_STOP_STATUSES.has(latest.status)) {
                 startV2Stream(latest.neg_id);
               }
               notify(infoMsg, "warn");
               refreshNotificationsBadge();
               return;
-            } catch { /* fall through to inline error */ }
+            } catch { /* fall through */ }
           }
           setHilBusy(false, e.message || "Could not process decision.", true);
           notify(e.message || "Could not process decision.", "error");
         }
       };
 
+      if ($("hilRevealIncreaseBtn")) {
+        $("hilRevealIncreaseBtn").onclick = () => {
+          $("hilBudgetInputWrap")?.classList.remove("hidden");
+          $("hilNewBudget")?.focus();
+        };
+      }
+      if ($("hilRevealFloorBtn")) {
+        $("hilRevealFloorBtn").onclick = () => {
+          $("hilFloorInputWrap")?.classList.remove("hidden");
+          $("hilNewFloor")?.focus();
+        };
+      }
+      if ($("hilCancelAmtBtn")) {
+        $("hilCancelAmtBtn").onclick = () => {
+          $("hilBudgetInputWrap")?.classList.add("hidden");
+          $("hilFloorInputWrap")?.classList.add("hidden");
+        };
+      }
       if ($("hilIncreaseBtn")) $("hilIncreaseBtn").onclick = () => sendHil("increase_budget", { new_amount: Number($("hilNewBudget").value) });
       if ($("hilScopeBtn")) $("hilScopeBtn").onclick = () => sendHil("adjust_scope");
       if ($("hilFloorBtn")) $("hilFloorBtn").onclick = () => sendHil("revise_floor", { new_amount: Number($("hilNewFloor").value) });
@@ -790,108 +1078,369 @@ function renderV2Simulator(view) {
     hilBox.classList.add("hidden");
   }
 
-  $("simEvidenceBtns").innerHTML = `
-    <button type="button" class="pill" id="simViewArtsBtn">View Artifacts (8)</button>
-    <a class="pill" href="/api/artifacts/${encodeURIComponent(view.neg_id)}/report.pdf" target="_blank">PDF Report</a>
-    <a class="pill" href="/api/artifacts/${encodeURIComponent(view.neg_id)}/export.json" target="_blank">JSON</a>
-  `;
-  $("simViewArtsBtn").onclick = () => openArtifactsModal(view.neg_id);
+  // Live activity line + subtle typing indicator (only while actively running)
+  const isActivelyProcessing = !view.paused && ["CREATED", "VALIDATING", "RESUMING", "NEGOTIATING"].includes(view.status);
+  if ($("simTypingDots")) $("simTypingDots").classList.toggle("hidden", !isActivelyProcessing);
+  if ($("simLiveActivityText")) $("simLiveActivityText").textContent = humanActivityLine(view);
 
-  $("simTimeline").innerHTML = (view.turns || []).length
-    ? view.turns.map((t) => `
-      <div class="msg ${t.role === "client" ? "buyer" : "seller"}">
-        <div class="row" style="justify-content:space-between;">
-          <strong>Round ${t.round} · ${t.role === "client" ? "Client Agent" : "Freelancer Agent"} (${esc(t.action)})</strong>
-          <span class="badge">${inr(t.offer_price)} · ${t.scope_units}p · ${t.delivery_days}d</span>
-        </div>
-        <p style="margin:6px 0;">${esc(t.public_message)}</p>
-        <div class="row" style="font-size:12px; color:var(--muted);">
-          <span class="badge">${esc(t.execution_mode)}</span>
-          <span class="badge">${esc(t.model_used)}</span>
-          <span class="badge ok">Guardrails: ${esc(t.guardrail_status)}</span>
-        </div>
-        <details style="margin-top:6px;">
-          <summary style="cursor:pointer; font-size:12px; color:var(--muted);">Why this offer?</summary>
-          <p class="hint" style="margin:4px 0 0;">${esc(t.decision_summary)}${t.changed_terms?.length ? ` · Changes: ${esc(t.changed_terms.join(", "))}` : ""}</p>
-        </details>
-      </div>
-    `).join("")
-    : `<div class="hint">Negotiation turns will appear live as agents exchange offers.</div>`;
-
-  $("simActivities").innerHTML = (view.activities || []).slice().reverse().map((a) => `
-    <div class="sim-act-item">
-      <strong>${esc(a.label)}</strong>
-      ${a.detail ? `<div class="hint">${esc(a.detail)}</div>` : ""}
-    </div>
-  `).join("") || `<div class="hint">Waiting for engine events...</div>`;
-
-  $("simGuardrails").innerHTML = (view.guardrail_events || []).length
-    ? view.guardrail_events.map((g) => `<div class="badge warn">R${g.round} ${esc(g.role)}: ${esc(g.category)} — ${esc(g.safe_reason)}</div>`).join(" ")
-    : "All published offers verified inside authorized owner limits; zero confidential leaks.";
-
-  if (view.why_trunego) {
-    $("simWhyBox").classList.remove("hidden");
-    $("simWhyBox").innerHTML = renderWhyTruNegoHtml(view.why_trunego);
-  } else {
-    $("simWhyBox").classList.add("hidden");
+  // Incremental Conversational Chat (latest 3 turns + toggle for older turns)
+  const chatKey = `${view.neg_id}:${turns.length}:${STATE.simChatExpanded ? 1 : 0}`;
+  if (chatKey !== STATE.simLastChatKey && $("simChatStream")) {
+    STATE.simLastChatKey = chatKey;
+    if (!turns.length) {
+      $("simChatStream").innerHTML = `<div class="hint" style="padding:8px 0;">Messages will appear here as the AI agents exchange offers.</div>`;
+      $("simChatToggleWrap")?.classList.add("hidden");
+    } else {
+      const visibleTurns = STATE.simChatExpanded ? turns : turns.slice(-3);
+      $("simChatStream").innerHTML = visibleTurns.map((t) => renderChatBubbleHtml(t, false)).join("");
+      const hiddenCount = turns.length - visibleTurns.length;
+      if ($("simChatToggleWrap") && $("simExpandChatBtn")) {
+        if (turns.length > 3) {
+          $("simChatToggleWrap").classList.remove("hidden");
+          $("simExpandChatBtn").textContent = STATE.simChatExpanded
+            ? "Show latest messages"
+            : `View full conversation (${hiddenCount} earlier ${hiddenCount === 1 ? "message" : "messages"})`;
+          $("simExpandChatBtn").onclick = () => {
+            STATE.simChatExpanded = !STATE.simChatExpanded;
+            STATE.simLastChatKey = "";
+            renderV2Simulator(view);
+          };
+        } else {
+          $("simChatToggleWrap").classList.add("hidden");
+        }
+      }
+    }
   }
 
-  if (view.proposal || view.status === "NO_DEAL" || view.project_id) {
-    $("simProposalBox").classList.remove("hidden");
-    if (view.proposal) {
-      const appr = view.approvals || {};
-      const myApproved = Boolean(appr[view.viewer_role]);
-      const diff = (view.listed_price || view.proposal.price) - view.proposal.price;
-      const compText = diff > 0
-        ? `${inr(diff)} saved vs listed quote (${inr(view.listed_price)})`
-        : `Listed quotation: ${inr(view.listed_price)}`;
-      const hasAlts = Array.isArray(STATE.lastAlternatives) && STATE.lastAlternatives.length > 1;
+  // Step 3: Proposal & Mutual Approval Result Screen
+  if (isProposalStage && view.proposal) {
+    if (view.project_id && (!STATE.simProjectSnapshot || STATE.simProjectSnapshot.id !== view.project_id)) {
+      syncSimulatorProjectDetail(view.project_id, view.neg_id);
+    }
+    const pSnap = STATE.simProjectSnapshot;
+    const pStatus = pSnap?.status || (
+      view.status === "PROJECT_CONFIRMED" ? "project_confirmed" :
+      view.status === "PAYMENT_PENDING" ? "payment_pending" :
+      view.status === "SIGNED" ? "agreement_signed" :
+      view.project_id ? "agreement_generated" : ""
+    );
+    const appr = view.approvals || {};
+    const myApproved = Boolean(appr[view.viewer_role]);
+    const bothApproved = Boolean((appr.client && appr.freelancer) || view.project_id);
+    const isFl = view.viewer_role === "freelancer";
+    const prop = view.proposal;
+    const hasAlts = !isFl && Array.isArray(STATE.lastAlternatives) && STATE.lastAlternatives.length > 1;
+    const resultKey = `${view.neg_id}:${view.status}:${prop.price}:${prop.units}:${prop.days}:${appr.client}:${appr.freelancer}:${view.project_id}:${pStatus}:${hasAlts}`;
+
+    if (resultKey !== STATE.simLastResultKey) {
+      STATE.simLastResultKey = resultKey;
+      const firstFl = turns.find((t) => t.role === "freelancer");
+      const origUnits = Number(firstFl?.scope_units || prop.units);
+      const origDays = Number(firstFl?.delivery_days || prop.days);
+      const listed = Number(view.listed_price || prop.price);
+      const diff = listed - prop.price;
+      const termsUnchanged = prop.units >= origUnits && prop.days <= origDays;
+
+      const subPriceNote = isFl
+        ? `Proposed project fee: ${inr(prop.price)}`
+        : (diff > 0 && termsUnchanged
+          ? `Original listing: ${inr(listed)} · ${inr(diff)} below the listed price`
+          : `Original listing: ${inr(listed)}`);
+
+      const bullets = buildFactualDealBullets(view);
+      const checkSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+      const clockSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`;
+
+      let actionsHtml = "";
+      let statusBanner = "";
+      if (pStatus === "project_confirmed") {
+        statusBanner = `<p class="hint" style="color:var(--won); margin:0 0 12px;">Your project is confirmed. Agreement signed and payment verified.</p>`;
+        actionsHtml = `<button type="button" class="sim-btn-primary" id="simOpenProjBtn">View Confirmed Project →</button>`;
+      } else if (pStatus === "agreement_signed" || pStatus === "payment_pending") {
+        if (isFl) {
+          statusBanner = `<p class="hint" style="color:var(--warn); margin:0 0 12px;">Both parties signed the agreement. Waiting for client payment.</p>`;
+          actionsHtml = `<button type="button" class="sim-btn-ghost" id="simOpenProjBtn">View Agreement Status</button>`;
+        } else {
+          statusBanner = `<p class="hint" style="color:var(--won); margin:0 0 12px;">Agreement signed by both parties.</p>`;
+          actionsHtml = `<button type="button" class="sim-btn-primary" id="simOpenProjBtn">Proceed to Payment →</button>`;
+        }
+      } else if (bothApproved && view.project_id) {
+        statusBanner = `<p class="hint" style="color:var(--won); margin:0 0 12px;">Both parties have approved the deal.</p>`;
+        actionsHtml = `<button type="button" class="sim-btn-primary" id="simOpenProjBtn">Review &amp; Sign Agreement →</button>`;
+      } else if (myApproved) {
+        statusBanner = `<p class="hint" style="margin:0 0 12px;">Your approval has been received. Waiting for the other participant.</p>`;
+        actionsHtml = hasAlts ? `<button type="button" class="sim-btn-ghost" id="simAltsBtn">View Alternatives</button>` : "";
+      } else {
+        actionsHtml = `
+          <button type="button" class="sim-btn-primary" id="simApproveDealBtn">${isFl ? "Approve Project" : "Approve Deal"}</button>
+          <button type="button" class="sim-btn-ghost" style="border-color:rgba(248,113,113,0.35); color:var(--err);" id="simRejectDealBtn">Decline</button>
+          ${hasAlts ? `<button type="button" class="sim-btn-ghost" id="simAltsBtn">View Alternatives</button>` : ""}
+        `;
+      }
+
       $("simProposalBox").innerHTML = `
-        <div class="row" style="justify-content:space-between; align-items:flex-start;">
-          <div>
-            <div class="badge ok" style="margin-bottom:6px;">STEP 3 — REVIEW · Mandatory requirements satisfied</div>
-            <h3 style="margin:0;">Recommended Proposal — ${inr(view.proposal.price)}</h3>
-            <p style="margin:6px 0;"><strong>Freelancer:</strong> ${esc(view.freelancer_name)} · <strong>Deliverables:</strong> ${view.proposal.units} pages · <strong>Delivery:</strong> ${view.proposal.days} days · <strong>Revisions:</strong> ${view.proposal.revisions}</p>
-            <p class="hint" style="margin:0;">Fairness: ${esc(view.fairness?.fairness_band || "Balanced")} · ${esc(compText)}</p>
+        <div class="sim-result-card">
+          <div class="sim-result-kicker">${checkSvg}<span>${esc(isFl ? "Your AI negotiated a project!" : "Your AI found a deal!")}</span></div>
+          <div class="sim-result-price">${inr(prop.price)}</div>
+          <div class="sim-result-meta">
+            <span>${esc(subPriceNote)}</span>
+            <span>·</span>
+            <span>Project: <strong>${esc(view.service_title)}</strong></span>
+            <span>·</span>
+            <span>${isFl ? "Client" : "Freelancer"}: <strong>${esc(isFl ? view.client_name : view.freelancer_name)}</strong></span>
           </div>
-          <div class="row">
-            ${view.project_id ? `
-              <button type="button" class="pill primary" id="simOpenProjBtn">Sign Agreement &amp; Pay →</button>
-            ` : `
-              <button type="button" class="pill primary" id="simApproveDealBtn" ${myApproved ? "disabled" : ""}>${myApproved ? "Approved — Waiting for Other Party" : "Approve Deal"}</button>
-              ${hasAlts ? `<button type="button" class="pill" id="simAltsBtn">View Alternatives</button>` : ""}
-              <button type="button" class="pill" id="simEvidenceBtn">View Negotiation Evidence</button>
-              <button type="button" class="pill danger" id="simRejectDealBtn">Decline</button>
-            `}
+
+          <div class="sim-terms-grid">
+            <div class="sim-term-item">
+              <span class="sim-term-label">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                ${isFl ? "Workload" : "Deliverables"}
+              </span>
+              <span class="sim-term-val">${prop.units} pages</span>
+            </div>
+            <div class="sim-term-item">
+              <span class="sim-term-label">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                Delivery
+              </span>
+              <span class="sim-term-val">${prop.days} days</span>
+            </div>
+            <div class="sim-term-item">
+              <span class="sim-term-label">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                Revisions
+              </span>
+              <span class="sim-term-val">${prop.revisions} rounds</span>
+            </div>
+            <div class="sim-term-item">
+              <span class="sim-term-label">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                Support
+              </span>
+              <span class="sim-term-val">${prop.support} days</span>
+            </div>
           </div>
+
+          <div class="sim-bullets-box">
+            <h3>What did your AI negotiate?</h3>
+            <ul>${bullets.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
+          </div>
+
+          <div class="sim-approval-tracker">
+            <div class="sim-approval-row">
+              <span>Client</span>
+              <span class="sim-approval-state ${appr.client || bothApproved ? "ok" : "wait"}">
+                ${appr.client || bothApproved ? `${checkSvg} Approved` : `${clockSvg} Waiting for approval`}
+              </span>
+            </div>
+            <div class="sim-approval-row">
+              <span>Freelancer</span>
+              <span class="sim-approval-state ${appr.freelancer || bothApproved ? "ok" : "wait"}">
+                ${appr.freelancer || bothApproved ? `${checkSvg} Approved` : `${clockSvg} Waiting for approval`}
+              </span>
+            </div>
+          </div>
+
+          ${statusBanner}
+          <div class="sim-result-actions">${actionsHtml}</div>
         </div>
       `;
+
       if ($("simOpenProjBtn")) $("simOpenProjBtn").onclick = () => openProject(view.project_id);
-      if ($("simEvidenceBtn")) $("simEvidenceBtn").onclick = () => openArtifactsModal(view.neg_id);
       if ($("simAltsBtn")) $("simAltsBtn").onclick = () => renderOneToManyModal(STATE.lastAlternatives, view.neg_id);
       if ($("simApproveDealBtn")) {
         $("simApproveDealBtn").onclick = async () => {
-          const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/approve-deal`, { body: { approved: true } });
-          renderV2Simulator(updated);
-          if (updated.project_id) {
-            notify("Agreement v1 generated! Redirecting to sign & pay.");
-            openProject(updated.project_id);
-          } else {
-            notify("Your approval is saved. Waiting for the other party to confirm.");
+          $("simApproveDealBtn").disabled = true;
+          $("simApproveDealBtn").textContent = "Saving approval…";
+          try {
+            const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/approve-deal`, { body: { approved: true } });
+            STATE.simLastResultKey = "";
+            renderV2Simulator(updated);
+            if (updated.project_id) {
+              notify("Both parties approved! Electronic agreement is ready.");
+            } else {
+              notify("Your approval is saved. Waiting for the other party to confirm.");
+            }
+          } catch (e) {
+            STATE.simLastResultKey = "";
+            renderV2Simulator(view);
+            notify(e.message, "error");
           }
         };
       }
       if ($("simRejectDealBtn")) {
         $("simRejectDealBtn").onclick = async () => {
-          const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/approve-deal`, { body: { approved: false } });
-          renderV2Simulator(updated);
+          $("simRejectDealBtn").disabled = true;
+          try {
+            const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/approve-deal`, { body: { approved: false } });
+            STATE.simLastResultKey = "";
+            renderV2Simulator(updated);
+          } catch (e) {
+            STATE.simLastResultKey = "";
+            renderV2Simulator(view);
+            notify(e.message, "error");
+          }
         };
       }
-    } else {
-      $("simProposalBox").innerHTML = `<h3>No Deal Reached</h3><p class="hint">${esc(view.reason || "Authorized constraints prevented an agreement.")}</p>`;
     }
   } else {
-    $("simProposalBox").classList.add("hidden");
+    STATE.simLastResultKey = "";
+    if ($("simProposalBox")) $("simProposalBox").innerHTML = "";
+  }
+
+  // No-Deal / Cancelled Screen
+  if (isNoDealStage && $("simNoDealBox")) {
+    const isFl = view.viewer_role === "freelancer";
+    const safeReasons = buildSafeNoDealReasons(view);
+    $("simNoDealBox").innerHTML = `
+      <div class="sim-nodeal-card">
+        <h2>${view.status === "CANCELLED" ? "Negotiation stopped." : "We couldn't reach an agreement."}</h2>
+        <p class="hint" style="margin:0 0 14px;">${view.status === "CANCELLED" ? "This negotiation was stopped before a proposal was finalized." : "The available offers did not satisfy your authorized requirements."}</p>
+        <ul style="margin:0 0 20px; padding-left:18px; color:var(--muted); font-size:14px;">
+          ${safeReasons.map((r) => `<li>${esc(r)}</li>`).join("")}
+        </ul>
+        <div class="sim-result-actions">
+          ${isFl ? `
+            <button type="button" class="sim-btn-primary" id="ndFlEditBtn">Adjust Agent Preferences</button>
+            <button type="button" class="sim-btn-ghost" id="ndFlDashBtn">Back to Workspace</button>
+          ` : `
+            <button type="button" class="sim-btn-primary" id="ndModifyBtn">Modify Requirements</button>
+            <button type="button" class="sim-btn-ghost" id="ndExploreBtn">Explore Other Freelancers</button>
+          `}
+          <button type="button" class="sim-btn-ghost" id="ndDetailsBtn">View Negotiation Details</button>
+        </div>
+      </div>
+    `;
+    if ($("ndModifyBtn")) $("ndModifyBtn").onclick = () => openRoleHome();
+    if ($("ndExploreBtn")) {
+      $("ndExploreBtn").onclick = () => {
+        openRoleHome();
+        setTimeout(() => {
+          const det = $("browseDiscoveryBox");
+          if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth" }); }
+        }, 80);
+      };
+    }
+    if ($("ndFlEditBtn")) $("ndFlEditBtn").onclick = () => loadFreelancerDashboard({ editServiceId: view.service_id });
+    if ($("ndFlDashBtn")) $("ndFlDashBtn").onclick = () => loadFreelancerDashboard();
+    if ($("ndDetailsBtn")) {
+      $("ndDetailsBtn").onclick = () => {
+        const acc = $("accHowNegotiated");
+        if (acc) { acc.open = true; acc.scrollIntoView({ behavior: "smooth" }); }
+      };
+    }
+  } else if ($("simNoDealBox")) {
+    $("simNoDealBox").innerHTML = "";
+  }
+
+  // Progressive Disclosure Accordions (preserve user-selected <details open> state!)
+  const accKey = `${view.neg_id}:${view.status}:${turns.length}:${(view.activities || []).length}:${(view.guardrail_events || []).length}:${(view.human_history || []).length}:${Boolean(view.proposal)}:${Boolean(view.why_trunego)}`;
+  if (accKey !== STATE.simLastAccKey) {
+    STATE.simLastAccKey = accKey;
+
+    if ($("simGraphWrap")) $("simGraphWrap").innerHTML = renderConvergenceSvg(view);
+
+    if ($("simRoundsTableWrap")) {
+      $("simRoundsTableWrap").innerHTML = turns.length
+        ? `<table class="sim-rounds-table">
+            <thead><tr><th>Round</th><th>Agent</th><th>Offer</th><th>Package</th><th>Approach</th></tr></thead>
+            <tbody>
+              ${turns.map((t) => `
+                <tr>
+                  <td>${t.round}</td>
+                  <td>${t.role === "client" ? "Client" : "Freelancer"}</td>
+                  <td><strong>${inr(t.offer_price)}</strong></td>
+                  <td>${t.scope_units}p · ${t.delivery_days}d</td>
+                  <td>${esc(humanStrategyText(t.strategy))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>`
+        : `<p class="hint" style="margin:0;">No rounds recorded yet.</p>`;
+    }
+
+    if ($("simTimeline")) {
+      $("simTimeline").innerHTML = turns.length
+        ? turns.map((t) => renderChatBubbleHtml(t, true)).join("")
+        : `<div class="hint">No conversation messages yet.</div>`;
+    }
+
+    const humanHist = view.human_history || [];
+    if ($("simHumanInterventionsWrap") && $("simHumanInterventions")) {
+      $("simHumanInterventionsWrap").classList.toggle("hidden", !humanHist.length);
+      $("simHumanInterventions").innerHTML = humanHist.map((h) =>
+        `<div>${esc(h.role === "client" ? "Client" : "Freelancer")} selected <strong>${esc(h.decision.replaceAll("_", " "))}</strong></div>`
+      ).join("");
+    }
+
+    if ($("simTermsCompare")) {
+      if (view.proposal) {
+        $("simTermsCompare").innerHTML = `
+          <div class="sim-tech-grid">
+            <div class="sim-tech-item"><span>Listed price</span><strong>${inr(view.listed_price)}</strong></div>
+            <div class="sim-tech-item"><span>Negotiated fee</span><strong>${inr(view.proposal.price)}</strong></div>
+            <div class="sim-tech-item"><span>Final package</span><strong>${view.proposal.units} pages · ${view.proposal.days} days</strong></div>
+            <div class="sim-tech-item"><span>Commitments</span><strong>${view.proposal.revisions} rev · ${view.proposal.support}d support</strong></div>
+          </div>
+        `;
+      } else {
+        $("simTermsCompare").innerHTML = `<p class="hint" style="margin:0;">Original vs final terms comparison will appear once a proposal is ready.</p>`;
+      }
+    }
+
+    if ($("simWhyBox")) {
+      if (view.why_trunego) {
+        $("simWhyBox").classList.remove("hidden");
+        $("simWhyBox").innerHTML = renderWhyTruNegoHtml(view.why_trunego, view.viewer_role);
+      } else {
+        $("simWhyBox").classList.add("hidden");
+      }
+    }
+
+    if ($("simFairnessBox")) {
+      $("simFairnessBox").innerHTML = view.fairness
+        ? `<div class="sim-tech-grid">
+            <div class="sim-tech-item"><span>Balance assessment</span><strong>${esc(view.fairness.fairness_band)}</strong></div>
+            <div class="sim-tech-item"><span>Rounds used</span><strong>${view.fairness.rounds_used} of ${view.max_rounds}</strong></div>
+            <div class="sim-tech-item"><span>Efficiency score</span><strong>${view.fairness.efficiency_score}%</strong></div>
+          </div>`
+        : "";
+    }
+
+    if ($("simEvidenceBtns")) {
+      $("simEvidenceBtns").innerHTML = `
+        <button type="button" class="sim-btn-ghost" id="simViewArtsBtn">View All 8 Artifacts</button>
+        <a class="sim-btn-ghost" style="display:inline-flex; align-items:center;" href="/api/artifacts/${encodeURIComponent(view.neg_id)}/report.pdf" target="_blank">PDF Report</a>
+        <a class="sim-btn-ghost" style="display:inline-flex; align-items:center;" href="/api/artifacts/${encodeURIComponent(view.neg_id)}/export.json" target="_blank">JSON</a>
+        <a class="sim-btn-ghost" style="display:inline-flex; align-items:center;" href="/api/artifacts/${encodeURIComponent(view.neg_id)}/matrix.csv" target="_blank">CSV</a>
+      `;
+      $("simViewArtsBtn").onclick = () => openArtifactsModal(view.neg_id);
+    }
+
+    if ($("simTechMetaGrid")) {
+      const elapsedS = view.fairness?.elapsed_ms ? `${(view.fairness.elapsed_ms / 1000).toFixed(2)}s` : "Live";
+      $("simTechMetaGrid").innerHTML = `
+        <div class="sim-tech-item"><span>Negotiation ID</span><strong>${esc(view.neg_id)}</strong></div>
+        <div class="sim-tech-item"><span>Mode</span><strong>${esc(view.mode)}</strong></div>
+        <div class="sim-tech-item"><span>Execution</span><strong>${esc(humanProviderLabel(view))} (${esc(view.provider_used)})</strong></div>
+        <div class="sim-tech-item"><span>Duration</span><strong>${esc(elapsedS)}</strong></div>
+      `;
+    }
+
+    if ($("simGuardrails")) {
+      $("simGuardrails").innerHTML = (view.guardrail_events || []).length
+        ? view.guardrail_events.map((g) => `<div class="badge warn">R${g.round} ${esc(g.role)}: ${esc(g.category)} — ${esc(g.safe_reason)}</div>`).join(" ")
+        : "All published offers verified inside authorized owner limits; zero confidential leaks.";
+    }
+
+    if ($("simActivities")) {
+      $("simActivities").innerHTML = (view.activities || []).slice().reverse().map((a) => `
+        <div class="sim-act-item">
+          <strong>${esc(a.label)}</strong>
+          ${a.detail ? `<div class="hint">${esc(a.detail)}</div>` : ""}
+        </div>
+      `).join("") || `<div class="hint">Waiting for engine events...</div>`;
+    }
   }
 }
 
@@ -908,12 +1457,12 @@ function renderOneToManyModal(comparison, recNegId) {
       <tbody>
         ${comparison.map((c) => `
           <tr class="${c.neg_id === recNegId ? "o2m-row-rec" : ""}">
-            <td><strong>${esc(c.service_title)}</strong><div class="hint">by ${esc(c.freelancer_name)} ${c.neg_id === recNegId ? "· ⭐ Recommended" : ""}</div></td>
+            <td><strong>${esc(c.service_title)}</strong><div class="hint">by ${esc(c.freelancer_name)} ${c.neg_id === recNegId ? "· Recommended" : ""}</div></td>
             <td>${inr(c.initial_quote)}</td>
             <td><strong>${c.negotiated_price ? inr(c.negotiated_price) : "—"}</strong></td>
             <td>${c.scope_units ? `${c.scope_units} pages` : "—"}</td>
             <td>${c.delivery_days ? `${c.delivery_days}d` : "—"}</td>
-            <td><span class="badge">${esc(c.status)}</span></td>
+            <td><span class="badge">${esc(humanStatusText(c.status, false, "client"))}</span></td>
             <td><button type="button" class="pill" data-open-sim="${esc(c.neg_id)}">Review</button></td>
           </tr>
         `).join("")}
@@ -928,7 +1477,7 @@ function renderOneToManyModal(comparison, recNegId) {
 function startV2Stream(negId) {
   stopPolling();
   const gen = STATE.v2StreamGen;
-  const terminal = (s) => V2_TERMINAL_STATUSES.has(s);
+  const terminal = (s) => V2_STREAM_STOP_STATUSES.has(s);
   if (window.EventSource) {
     const es = new EventSource(`/api/v2/negotiations/${encodeURIComponent(negId)}/events`);
     STATE.v2EventSource = es;
@@ -986,11 +1535,19 @@ async function openV2Simulation(negId) {
   STATE.hilSubmittingNegId = null;
   STATE.hilSubmittingApprovalId = null;
   STATE.simInlineNotice = null;
+  STATE.simChatExpanded = false;
+  STATE.simLastChatKey = "";
+  STATE.simLastResultKey = "";
+  STATE.simLastAccKey = "";
+  STATE.simProjectSnapshot = null;
+  ["accHowNegotiated", "accWhyDeal", "accEvidence"].forEach((id) => {
+    if ($(id)) $(id).open = false;
+  });
   showView("viewSimulator");
   const view = await api(`/api/v2/negotiations/${encodeURIComponent(negId)}`);
   if (STATE.currentNegId !== negId) return;
   renderV2Simulator(view);
-  if (!V2_TERMINAL_STATUSES.has(view.status)) {
+  if (!V2_STREAM_STOP_STATUSES.has(view.status)) {
     startV2Stream(negId);
   }
 }
@@ -1052,12 +1609,12 @@ $("v2StartBtn").onclick = async () => {
           <tbody>
             ${res.comparison.map((c) => `
               <tr class="${c.neg_id === res.recommended_neg_id ? "o2m-row-rec" : ""}">
-                <td><strong>${esc(c.service_title)}</strong><div class="hint">by ${esc(c.freelancer_name)} ${c.neg_id === res.recommended_neg_id ? "· ⭐ Recommended" : ""}</div></td>
+                <td><strong>${esc(c.service_title)}</strong><div class="hint">by ${esc(c.freelancer_name)} ${c.neg_id === res.recommended_neg_id ? "· Recommended" : ""}</div></td>
                 <td>${inr(c.initial_quote)}</td>
                 <td><strong>${c.negotiated_price ? inr(c.negotiated_price) : "—"}</strong></td>
                 <td>${c.scope_units ? `${c.scope_units} pages` : "—"}</td>
                 <td>${c.delivery_days ? `${c.delivery_days}d` : "—"}</td>
-                <td><span class="badge">${esc(c.status)}</span></td>
+                <td><span class="badge">${esc(humanStatusText(c.status, false, "client"))}</span></td>
                 <td><button type="button" class="pill" data-open-sim="${esc(c.neg_id)}">Inspect Live Run</button></td>
               </tr>
             `).join("")}
@@ -1748,11 +2305,11 @@ async function loadClientDashboard() {
         <div class="panel row" style="justify-content:space-between;">
           <div>
             <strong>${esc(n.service_title)}</strong>
-            <div class="hint">${esc(n.neg_id)} · Round ${n.round}/${n.max_rounds} · ${n.proposed_price ? inr(n.proposed_price) : "In progress"} · AI: ${esc(n.provider_used)}</div>
+            <div class="hint">Round ${n.round}/${n.max_rounds} · ${n.proposed_price ? inr(n.proposed_price) : "In progress"}</div>
           </div>
           <div class="row">
-            <span class="badge">${esc(n.status)}</span>
-            <button type="button" class="pill primary" data-open-v2="${esc(n.neg_id)}">Open Simulator</button>
+            <span class="badge">${esc(humanStatusText(n.status, n.paused, "client"))}</span>
+            <button type="button" class="pill primary" data-open-v2="${esc(n.neg_id)}">Open</button>
           </div>
         </div>
       `).join("")
@@ -1952,11 +2509,11 @@ async function loadFreelancerDashboard(opts = {}) {
         <div class="panel row" style="justify-content:space-between;">
           <div>
             <strong>${esc(n.service_title)} · ${esc(n.client_name)}</strong>
-            <div class="hint">${esc(n.neg_id)} · Round ${n.round}/${n.max_rounds} · ${n.proposed_price ? inr(n.proposed_price) : "Active"}</div>
+            <div class="hint">Round ${n.round}/${n.max_rounds} · ${n.proposed_price ? inr(n.proposed_price) : "In progress"}</div>
           </div>
           <div class="row">
-            <span class="badge">${esc(n.status)}</span>
-            <button type="button" class="pill primary" data-open-v2-fl="${esc(n.neg_id)}">Open Simulator</button>
+            <span class="badge">${esc(humanStatusText(n.status, n.paused, "freelancer"))}</span>
+            <button type="button" class="pill primary" data-open-v2-fl="${esc(n.neg_id)}">Open</button>
           </div>
         </div>
       `).join("")
@@ -2212,7 +2769,7 @@ async function runHomeNegotiateAuto(extraBudget = null) {
     $("homeNlStatus").textContent = "";
     showView("viewSimulator");
     renderV2Simulator(res.view);
-    if (!V2_TERMINAL_STATUSES.has(res.view.status)) {
+    if (!V2_STREAM_STOP_STATUSES.has(res.view.status)) {
       startV2Stream(res.view.neg_id);
     }
   } catch (e) {

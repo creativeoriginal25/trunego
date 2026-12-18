@@ -706,3 +706,39 @@ def test_role_based_homepage_separation_and_returning_freelancer_api():
     assert "Describe Service" in html and "Activate AI" in html and "Review Offers" in html
 
 
+def test_redesigned_simulator_tokens_accordions_and_role_copy():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent / "app" / "static"
+    css = (root / "marketplace.css").read_text(encoding="utf-8")
+    html = (root / "marketplace.html").read_text(encoding="utf-8")
+    js = (root / "marketplace.js").read_text(encoding="utf-8")
+
+    # 1. True-black visual tokens
+    for token in ("#000000", "#0A0A0A", "#111111", "#161616", "#252525", "#FAFAFA", "#93C5FD", "#FCD58A", "#6EE7B7", "#FBBF24", "#F87171"):
+        assert token in css
+
+    # 2. Collapsed progressive disclosure accordions in HTML
+    for acc_id, title in (
+        ('id="accHowNegotiated"', "How your AI negotiated"),
+        ('id="accWhyDeal"', "Why this deal?"),
+        ('id="accEvidence"', "Evidence &amp; reports"),
+    ):
+        assert f'<details class="sim-acc" {acc_id}>' in html
+        assert title in html
+
+    # 3. Role-specific deal review, HITL copy, and human-friendly translations in JS
+    for phrase in (
+        "Your AI found a deal!",
+        "Your AI negotiated a project!",
+        "Proposed project fee:",
+        "Your AI needs your permission",
+        "A client is interested in your service",
+        "Your proposal is ready",
+        "Balancing price and project requirements",
+        "We couldn't reach an agreement.",
+        "View All 8 Artifacts",
+    ):
+        assert phrase in js
+
+
