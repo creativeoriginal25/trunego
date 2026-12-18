@@ -97,11 +97,15 @@
                 <span id="homeMicLabel">Speak</span>
               </button>
               <div id="homeWave" class="waveform hidden" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
-              <span id="homeNlStatus" class="hint" aria-live="polite"></span>
+              <div id="homeNlStatusWrap" class="ai-input-status" aria-live="polite">
+                <span id="homeStatusIndicator" class="ai-status-ind hidden" aria-hidden="true"></span>
+                <span id="homeNlStatus" class="ai-status-text">Describe your project or use voice input.</span>
+              </div>
             </div>
             <button type="button" class="pill primary go-btn" id="homeGoBtn">
+              <span id="homeGoSpinner" class="btn-spinner hidden" aria-hidden="true"></span>
               <span id="homeGoLabel">Negotiate for Me</span>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              <svg id="homeGoArrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
             </button>
           </div>
         </div>
@@ -259,8 +263,8 @@
             <summary>How your AI negotiated</summary>
             <div class="sim-acc-body">
               <div>
-                <h4 style="margin:0 0 8px;">Price convergence</h4>
-                <div id="simGraphWrap" class="sim-graph-wrap"></div>
+                <h4 style="margin:0 0 8px;">Deal fairness &amp; how it is calculated</h4>
+                <div id="simFairnessOverview" class="sim-fairness-card"></div>
               </div>
               <div>
                 <h4 style="margin:0 0 8px;">Round-by-round offers</h4>

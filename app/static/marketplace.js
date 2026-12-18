@@ -66,7 +66,7 @@ async function api(url, opts = {}) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(body);
   }
-  const res = await fetch(url, { method: opts.method || (body ? "POST" : "GET"), headers, body });
+  const res = await fetch(url, { method: opts.method || (body ? "POST" : "GET"), headers, body, signal: opts.signal });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = typeof data.detail === "string" ? data.detail : "Request failed.";
@@ -541,6 +541,36 @@ function renderConvergenceSvg(view) {
       ${line(cPts, "var(--buyer)", 14)}
       ${dealMark}
     </svg>
+  `;
+}
+
+function renderFairnessHtml(view) {
+  const f = view?.fairness;
+  if (!f) {
+    return `<p class="hint" style="margin:0;">Deal fairness and efficiency will be evaluated once both agents reach a proposal.</p>`;
+  }
+  const bandCls = f.fairness_band === "High balance" ? "ok" : (f.fairness_band === "Moderate balance" ? "warn" : "");
+  const scopeNote = f.scope_changed
+    ? "Optional scope or delivery was adjusted to meet your budget, and fairness evaluates that final agreed package rather than claiming unadjusted savings."
+    : "Full original scope was preserved without dropping deliverables.";
+  return `
+    <div class="sim-fairness-head">
+      <strong>Deal Fairness &amp; Efficiency</strong>
+      <span class="badge ${bandCls}">${esc(f.fairness_band)}</span>
+    </div>
+    <div class="sim-tech-grid">
+      <div class="sim-tech-item"><span>Fairness band</span><strong>${esc(f.fairness_band)}</strong></div>
+      <div class="sim-tech-item"><span>Efficiency score</span><strong>${f.efficiency_score}%</strong></div>
+      <div class="sim-tech-item"><span>Rounds used</span><strong>${f.rounds_used} of ${view.max_rounds}</strong></div>
+    </div>
+    <div class="sim-fairness-formula">
+      <strong>How fairness is calculated (without exposing private limits):</strong>
+      <ul>
+        <li><strong>ZOPA Midpoint Balance:</strong> Measures where the final fee sits between the client's confidential maximum budget and the freelancer's confidential floor (<code>share = (price - floor) / (max_budget - floor)</code>), then scores closeness to an even 50/50 split (<code>balance = (1 - |share - 0.5| × 2) × 100</code>). Scores &ge; 75% rate <em>High balance</em>, &ge; 45% rate <em>Moderate balance</em>, and below 45% rate <em>Asymmetric</em>.</li>
+        <li><strong>Round Efficiency:</strong> Computed as <code>100 × (1 - (rounds_used - 1) / max_rounds)</code> — closing in fewer rounds yields a higher efficiency score.</li>
+        <li><strong>Scope Integrity:</strong> ${esc(scopeNote)}</li>
+      </ul>
+    </div>
   `;
 }
 
@@ -1226,6 +1256,8 @@ function renderV2Simulator(view) {
             <ul>${bullets.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
           </div>
 
+          <div class="sim-fairness-card">${renderFairnessHtml(view)}</div>
+
           <div class="sim-approval-tracker">
             <div class="sim-approval-row">
               <span>Client</span>
@@ -1338,7 +1370,7 @@ function renderV2Simulator(view) {
   if (accKey !== STATE.simLastAccKey) {
     STATE.simLastAccKey = accKey;
 
-    if ($("simGraphWrap")) $("simGraphWrap").innerHTML = renderConvergenceSvg(view);
+    if ($("simFairnessOverview")) $("simFairnessOverview").innerHTML = renderFairnessHtml(view);
 
     if ($("simRoundsTableWrap")) {
       $("simRoundsTableWrap").innerHTML = turns.length
@@ -1398,13 +1430,7 @@ function renderV2Simulator(view) {
     }
 
     if ($("simFairnessBox")) {
-      $("simFairnessBox").innerHTML = view.fairness
-        ? `<div class="sim-tech-grid">
-            <div class="sim-tech-item"><span>Balance assessment</span><strong>${esc(view.fairness.fairness_band)}</strong></div>
-            <div class="sim-tech-item"><span>Rounds used</span><strong>${view.fairness.rounds_used} of ${view.max_rounds}</strong></div>
-            <div class="sim-tech-item"><span>Efficiency score</span><strong>${view.fairness.efficiency_score}%</strong></div>
-          </div>`
-        : "";
+      $("simFairnessBox").innerHTML = renderFairnessHtml(view);
     }
 
     if ($("simEvidenceBtns")) {
@@ -2634,14 +2660,48 @@ $("serviceForm").onsubmit = async (e) => {
   }
 };
 
-// ------------------------------------------------------------ Step 1 Home Auto-Negotiate & Live Extraction ---
+// ------------------------------------------------------------ Step 1 Home Auto-Negotiate & Live Match Preview ---
 let _extractSeq = 0;
 let _extractTimer = null;
+let _previewAbort = null;
+let _previewStageTimer = null;
+let _isStartingNegotiation = false;
 const _dirtyChips = new Set();
+
+function setHomeInputStatus(mode, text) {
+  const ind = $("homeStatusIndicator");
+  const txt = $("homeNlStatus");
+  if (!txt) return;
+  txt.textContent = text || "";
+  txt.className = "ai-status-text";
+  if (mode === "processing") txt.classList.add("shimmer");
+  else if (mode === "success") txt.classList.add("success");
+  else if (mode === "warn") txt.classList.add("warn");
+  else if (mode === "listening") txt.classList.add("listening");
+
+  if (!ind) return;
+  ind.innerHTML = "";
+  ind.className = "ai-status-ind";
+  if (mode === "processing") {
+    ind.classList.add("dots");
+    ind.innerHTML = "<span></span><span></span><span></span>";
+  } else if (mode === "success") {
+    ind.classList.add("success");
+  } else if (mode === "warn") {
+    ind.classList.add("warn");
+  } else {
+    ind.classList.add("hidden");
+  }
+}
 
 ["chipProject", "chipBudget", "chipDeadline", "chipFlex"].forEach((cid) => {
   const el = $(cid);
-  if (el) el.addEventListener("input", () => _dirtyChips.add(cid));
+  if (el) {
+    el.addEventListener("input", () => {
+      _dirtyChips.add(cid);
+      scheduleMatchPreview(700);
+    });
+  }
 });
 
 function autoResizeHomeInput() {
@@ -2651,18 +2711,80 @@ function autoResizeHomeInput() {
   ta.style.height = `${Math.min(180, Math.max(54, ta.scrollHeight))}px`;
 }
 
+function cancelPendingPreview() {
+  clearTimeout(_extractTimer);
+  clearTimeout(_previewStageTimer);
+  if (_previewAbort) {
+    try { _previewAbort.abort(); } catch { /* ignore */ }
+    _previewAbort = null;
+  }
+}
+
+function scheduleMatchPreview(delayMs = 700) {
+  cancelPendingPreview();
+  const ta = $("homeNlInput");
+  if (!ta) return;
+  const snapshot = ta.value.trim();
+  const chipBudget = Number($("chipBudget")?.value || 0) || null;
+  if (!snapshot && !chipBudget) {
+    if ($("liveChipsBar")) $("liveChipsBar").classList.add("hidden");
+    if ($("homeClarify")) $("homeClarify").classList.add("hidden");
+    setHomeInputStatus("idle", "Describe your project or use voice input.");
+    return;
+  }
+  if (snapshot.length < 5 && !chipBudget) {
+    setHomeInputStatus("idle", "Describe your project or use voice input.");
+    return;
+  }
+  _extractTimer = setTimeout(() => runLiveExtraction(), delayMs);
+}
+
 async function runLiveExtraction() {
   const ta = $("homeNlInput");
   if (!ta) return;
   const snapshot = ta.value.trim();
-  if (snapshot.length < 5) {
+  const chipBudget = _dirtyChips.has("chipBudget") ? (Number($("chipBudget")?.value || 0) || null) : null;
+  const chipDays = _dirtyChips.has("chipDeadline") ? (Number($("chipDeadline")?.value || 0) || null) : null;
+  const chipProject = _dirtyChips.has("chipProject") ? (($("chipProject")?.value || "").trim() || null) : null;
+
+  if (snapshot.length < 5 && !chipBudget) {
     if ($("liveChipsBar")) $("liveChipsBar").classList.add("hidden");
+    setHomeInputStatus("idle", "Describe your project or use voice input.");
     return;
   }
+
+  cancelPendingPreview();
   const seq = ++_extractSeq;
+  const ctrl = new AbortController();
+  _previewAbort = ctrl;
+
+  const stageMessages = [
+    "Understanding your requirements...",
+    "Analyzing your project...",
+    "Checking available freelancers...",
+    "Matching your budget and timeline...",
+  ];
+  let stageIdx = 0;
+  setHomeInputStatus("processing", stageMessages[0]);
+  const advanceStage = () => {
+    if (seq !== _extractSeq || ctrl.signal.aborted) return;
+    stageIdx = (stageIdx + 1) % stageMessages.length;
+    setHomeInputStatus("processing", stageMessages[stageIdx]);
+    _previewStageTimer = setTimeout(advanceStage, 420);
+  };
+  _previewStageTimer = setTimeout(advanceStage, 260);
+
   try {
-    const res = await api("/api/v2/brief/extract", { body: { text: snapshot, use_llm: false } });
-    if (seq !== _extractSeq || ta.value.trim() !== snapshot) return; // drop stale response
+    const payload = { text: snapshot };
+    if (chipBudget) payload.max_budget = chipBudget;
+    if (chipDays) payload.max_days = chipDays;
+    if (chipProject) payload.work_summary = chipProject;
+
+    const res = await api("/api/v2/match-preview", { body: payload, signal: ctrl.signal });
+    clearTimeout(_previewStageTimer);
+    if (seq !== _extractSeq || ctrl.signal.aborted || ta.value.trim() !== snapshot) return;
+    _previewAbort = null;
+
     const ex = res.extracted || {};
     if ($("liveChipsBar")) $("liveChipsBar").classList.remove("hidden");
     if ($("homeClarify")) $("homeClarify").classList.add("hidden");
@@ -2673,21 +2795,29 @@ async function runLiveExtraction() {
       const mList = (ex.mandatory_deliverables || []).join(", ");
       $("chipFlex").value = mList || ex.flexible_summary || "";
     }
-  } catch (e) {
-    if (seq !== _extractSeq || ta.value.trim() !== snapshot) return;
-    if ($("liveChipsBar")) $("liveChipsBar").classList.remove("hidden");
-    if ($("homeClarify") && snapshot.length > 10) {
-      $("homeClarify").classList.remove("hidden");
-      $("homeClarify").innerHTML = `<span>${esc(e.message)} You can also enter your budget directly in the <strong>Budget (₹)</strong> chip above.</span>`;
+
+    const cnt = Number(res.matches_count || 0);
+    if (cnt === 0) {
+      setHomeInputStatus("warn", "No suitable services found. Try adjusting your request.");
+    } else if (!res.ready && (res.missing_fields || []).includes("budget")) {
+      setHomeInputStatus("warn", "Add your budget to find better matches.");
+    } else if (cnt === 1) {
+      setHomeInputStatus("success", "1 potential match found · Ready to negotiate");
+    } else {
+      setHomeInputStatus("success", `${cnt} potential matches found · Ready to negotiate`);
     }
+  } catch (e) {
+    clearTimeout(_previewStageTimer);
+    if (e?.name === "AbortError" || ctrl.signal.aborted) return;
+    if (seq !== _extractSeq || ta.value.trim() !== snapshot) return;
+    setHomeInputStatus("warn", e.message || "Could not analyze request.");
   }
 }
 
 if ($("homeNlInput")) {
   $("homeNlInput").addEventListener("input", () => {
     autoResizeHomeInput();
-    clearTimeout(_extractTimer);
-    _extractTimer = setTimeout(runLiveExtraction, 380);
+    scheduleMatchPreview(700);
   });
   $("homeNlInput").addEventListener("keydown", (e) => {
     if (e.key === "Tab" && !$("homeNlInput").value.trim()) {
@@ -2717,6 +2847,7 @@ if ($("liveChipsBar")) {
       const el = $(id);
       if (el && !el.value) el.value = val;
     });
+    scheduleMatchPreview(150);
   });
 }
 
@@ -2733,6 +2864,7 @@ document.querySelectorAll("#exampleChips .example-pill").forEach((btn) => {
 });
 
 async function runHomeNegotiateAuto(extraBudget = null) {
+  if (_isStartingNegotiation) return;
   const instr = ($("homeNlInput")?.value || "").trim();
   const chipBudget = Number($("chipBudget")?.value || 0) || null;
   const chipDays = Number($("chipDeadline")?.value || 0) || null;
@@ -2741,7 +2873,7 @@ async function runHomeNegotiateAuto(extraBudget = null) {
   const finalBudget = extraBudget ? Number(extraBudget) : chipBudget;
 
   if (!instr && !finalBudget) {
-    $("homeNlStatus").textContent = "Describe what you want to get done first.";
+    setHomeInputStatus("warn", "Describe your project or use voice input.");
     return;
   }
   if (!STATE.user) {
@@ -2752,10 +2884,15 @@ async function runHomeNegotiateAuto(extraBudget = null) {
     notify("Switch to a Client account to hire freelancers.");
     return openAuth(false);
   }
+
+  _isStartingNegotiation = true;
+  cancelPendingPreview();
   $("homeClarify").classList.add("hidden");
-  $("homeNlStatus").textContent = "Retrieving eligible freelancers & initiating autonomous negotiation...";
+  setHomeInputStatus("processing", "Starting negotiation...");
   if ($("homeGoBtn")) $("homeGoBtn").disabled = true;
-  if ($("homeGoLabel")) $("homeGoLabel").textContent = "Negotiating...";
+  if ($("homeGoSpinner")) $("homeGoSpinner").classList.remove("hidden");
+  if ($("homeGoArrow")) $("homeGoArrow").classList.add("hidden");
+  if ($("homeGoLabel")) $("homeGoLabel").textContent = "Starting negotiation...";
   try {
     const payload = { instruction: instr, provider: "auto", sync: false };
     if (finalBudget) payload.max_budget = finalBudget;
@@ -2766,14 +2903,14 @@ async function runHomeNegotiateAuto(extraBudget = null) {
     const res = await api("/api/v2/negotiate-auto", { body: payload });
     STATE.lastAlternatives = res.alternatives || [];
     STATE.lastSuitableCount = res.suitable_count || 1;
-    $("homeNlStatus").textContent = "";
+    setHomeInputStatus("idle", "Describe your project or use voice input.");
     showView("viewSimulator");
     renderV2Simulator(res.view);
     if (!V2_STREAM_STOP_STATUSES.has(res.view.status)) {
       startV2Stream(res.view.neg_id);
     }
   } catch (e) {
-    $("homeNlStatus").textContent = "";
+    setHomeInputStatus("warn", "Add your budget to find better matches.");
     $("homeClarify").classList.remove("hidden");
     $("homeClarify").innerHTML = `
       <strong>One quick detail needed:</strong>
@@ -2785,7 +2922,10 @@ async function runHomeNegotiateAuto(extraBudget = null) {
     `;
     $("homeClarifyGo").onclick = () => runHomeNegotiateAuto($("homeClarifyBudget").value);
   } finally {
+    _isStartingNegotiation = false;
     if ($("homeGoBtn")) $("homeGoBtn").disabled = false;
+    if ($("homeGoSpinner")) $("homeGoSpinner").classList.add("hidden");
+    if ($("homeGoArrow")) $("homeGoArrow").classList.remove("hidden");
     if ($("homeGoLabel")) $("homeGoLabel").textContent = "Negotiate for Me";
   }
 }
@@ -2990,11 +3130,12 @@ $("ragInput").addEventListener("keydown", (e) => {
         let finalText = base ? base + " " : "";
         rec.onstart = () => {
           listening = true;
+          cancelPendingPreview();
           homeBtn.classList.add("recording");
           homeBtn.setAttribute("aria-pressed", "true");
           if (homeLabel) homeLabel.textContent = "Stop";
           if (homeWave) homeWave.classList.remove("hidden");
-          homeStatus.textContent = "Listening...";
+          setHomeInputStatus("listening", "Listening...");
         };
         rec.onresult = (ev) => {
           let interim = "";
@@ -3007,9 +3148,12 @@ $("ragInput").addEventListener("keydown", (e) => {
           autoResizeHomeInput();
         };
         rec.onerror = (ev) => {
-          homeStatus.textContent = ev.error === "not-allowed"
-            ? "Microphone permission denied. Type your requirement instead."
-            : (ev.error === "no-speech" ? "No speech detected." : `Voice error: ${ev.error}`);
+          setHomeInputStatus(
+            "warn",
+            ev.error === "not-allowed"
+              ? "Microphone permission denied. Type your requirement instead."
+              : (ev.error === "no-speech" ? "No speech detected." : `Voice error: ${ev.error}`)
+          );
         };
         rec.onend = () => {
           listening = false;
@@ -3018,8 +3162,9 @@ $("ragInput").addEventListener("keydown", (e) => {
           if (homeLabel) homeLabel.textContent = "Speak";
           if (homeWave) homeWave.classList.add("hidden");
           if ($("homeNlInput").value.trim()) {
-            homeStatus.textContent = "Review or edit your prompt before clicking Negotiate for Me.";
             runLiveExtraction();
+          } else {
+            setHomeInputStatus("idle", "Describe your project or use voice input.");
           }
         };
         rec.start();
