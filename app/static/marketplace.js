@@ -2,6 +2,18 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const inr = (n) => (n == null ? "—" : `₹${Number(n).toLocaleString("en-IN")}`);
 
+function applyTheme(light) {
+  document.documentElement.classList.toggle("light", light);
+  const btn = $("themeToggle");
+  if (btn) btn.textContent = light ? "🌙 Dark" : "☀️ Light";
+}
+applyTheme(localStorage.getItem("truwork_theme") === "light");
+$("themeToggle").onclick = () => {
+  const next = !document.documentElement.classList.contains("light");
+  localStorage.setItem("truwork_theme", next ? "light" : "dark");
+  applyTheme(next);
+};
+
 let STATE = {
   user: null,
   profile: null,

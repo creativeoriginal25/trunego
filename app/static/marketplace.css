@@ -313,3 +313,59 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.75); }
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65);
   font-size: 14px;
 }
+
+/* White / Light Toggle Mode */
+html.light {
+  color-scheme: light;
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --surface-2: #eef1f7;
+  --border: #d8dde8;
+  --text: #111318;
+  --muted: #525866;
+  --buyer: #0369a1;
+  --seller: #b45309;
+  --won: #047857;
+  --err: #b91c1c;
+}
+html.light .topbar { background: rgba(255, 255, 255, 0.94); }
+html.light .nav button:hover,
+html.light .nav a:hover,
+html.light .nav button.active { color: #111318; background: #eef1f7; border-color: #c4ccdc; }
+html.light .pill { color: #111318; border-color: #9aa3b5; background: #fff; }
+html.light .pill:hover:not(:disabled) { background: #eef1f7; border-color: #111318; }
+html.light .pill.primary { background: #111318; color: #fff; border-color: #111318; }
+html.light .pill.primary:hover:not(:disabled) { background: #262b36; box-shadow: 0 6px 18px rgba(17, 19, 24, 0.16); }
+html.light .pill.ok { background: #047857; color: #fff; border-color: #047857; }
+html.light .hero,
+html.light .card,
+html.light .panel,
+html.light dialog,
+html.light .notif-toast {
+  background: #ffffff;
+  color: #111318;
+  box-shadow: 0 10px 30px rgba(17, 19, 24, 0.06);
+}
+html.light .thumb { background: linear-gradient(145deg, #e8eef8, #dce4f2); border-bottom-color: #d8dde8; }
+html.light .thumb[data-cat="ui-ux"] { background: linear-gradient(145deg, #efe8fa, #e3d7f5); }
+html.light .thumb[data-cat="app-dev"] { background: linear-gradient(145deg, #e3f2fa, #d2e8f5); }
+html.light .thumb[data-cat="graphic-design"] { background: linear-gradient(145deg, #fae8f0, #f2d5e3); }
+html.light .thumb[data-cat="video-editing"] { background: linear-gradient(145deg, #fae8e8, #f2d5d5); }
+html.light .thumb[data-cat="digital-marketing"] { background: linear-gradient(145deg, #e5f5ee, #d2ede1); }
+html.light .thumb-tag { background: rgba(255, 255, 255, 0.88); color: #0369a1; border-color: #c4ccdc; }
+html.light input,
+html.light select,
+html.light textarea,
+html.light .search-bar input {
+  background: #f9fafc;
+  color: #111318;
+  border-color: #cbd2e0;
+}
+html.light .cat-chip { color: #525866; border-color: #cbd2e0; }
+html.light .cat-chip:hover { color: #111318; border-color: #111318; }
+html.light .cat-chip.active { background: #111318; color: #fff; border-color: #111318; }
+html.light .step.current { background: #111318; color: #fff; border-color: #111318; }
+html.light .msg { background: #f8f9fc; border-color: #dde2ec; }
+html.light .msg.sys { background: #eef1f7; }
+html.light .badge { color: #333a48; border-color: #c4ccdc; }
+html.light .brand-badge { border-color: #c4ccdc; color: #0369a1; }
