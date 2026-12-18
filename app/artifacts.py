@@ -300,8 +300,130 @@ def build_marketplace_artifacts(proj: dict, user_id: int) -> dict:
     }
 
 
+def build_v2_artifacts(row: dict, view: dict, why_trunego: Optional[dict] = None) -> dict:
+    """Build all 8 redacted artifacts from a TruNego v2 resumable session."""
+    brief = json.loads(row["client_brief_json"])
+    turns = view.get("turns") or []
+    viewer_role = view.get("viewer_role")
+    agr = ms.get_latest_agreement(row["project_id"]) if row.get("project_id") else None
+    prop = view.get("proposal")
+    return {
+        "neg_id": row["neg_id"],
+        "timestamp": datetime.fromtimestamp(row["updated"], timezone.utc).strftime("%d %b %Y, %H:%M UTC"),
+        "source": "truwork_v2",
+        "why_trunego": why_trunego or {},
+        "artifact_1_requirement_extraction": {
+            "service_title": view.get("service_title"),
+            "work_summary": brief.get("work_summary"),
+            "mandatory_deliverables": brief.get("mandatory_deliverables") or [],
+            "target_scope_units": brief.get("target_units"),
+            "max_delivery_days": brief.get("max_days"),
+            "minimum_revisions": brief.get("revisions"),
+            "minimum_support_days": brief.get("support_days"),
+            "priority": brief.get("priority", "scope"),
+            "note": "Private financial limits are redacted from shared artifacts.",
+        },
+        "artifact_2_agent_configuration": {
+            "viewer_role": viewer_role,
+            "agents": [
+                {
+                    "agent_id": f"client-ai-{row['client_id']}",
+                    "role": "client",
+                    "owner_identity": view.get("client_name"),
+                    "authorized_boundaries": view.get("your_private_bounds") if viewer_role == "client" else "Redacted (Confidential)",
+                },
+                {
+                    "agent_id": f"freelancer-ai-{row['freelancer_id']}",
+                    "role": "freelancer",
+                    "owner_identity": view.get("freelancer_name"),
+                    "authorized_boundaries": view.get("your_private_bounds") if viewer_role == "freelancer" else "Redacted (Confidential)",
+                },
+            ],
+        },
+        "artifact_3_transcript": {
+            "mode": row["mode"],
+            "provider_requested": row["provider_requested"],
+            "provider_used": row["provider_used"],
+            "transcript": [
+                {
+                    "round": t["round"],
+                    "sender_role": t["role"],
+                    "action": t["action"],
+                    "proposed_price": t["offer_price"],
+                    "scope_units": t["scope_units"],
+                    "delivery_days": t["delivery_days"],
+                    "message": t["public_message"],
+                    "strategy": t["strategy"],
+                    "execution_mode": t["execution_mode"],
+                    "model_used": t["model_used"],
+                    "guardrail_status": t["guardrail_status"],
+                }
+                for t in turns
+            ],
+        },
+        "artifact_4_decision_timeline": {
+            "activities": view.get("activities") or [],
+            "timeline": [
+                {
+                    "round": t["round"],
+                    "actor": t["role"],
+                    "explanation": t["decision_summary"],
+                    "changed_terms": t.get("changed_terms") or [],
+                }
+                for t in turns
+            ],
+            "human_decisions": view.get("human_history") or [],
+        },
+        "artifact_5_guardrail_validation": {
+            "events": view.get("guardrail_events") or [],
+            "all_published_turns_validated": all(t.get("guardrail_status") == "passed" for t in turns),
+            "note": "Rejected drafts and private owner constraints are redacted.",
+        },
+        "artifact_6_fairness_and_efficiency": {
+            **(view.get("fairness") or {"outcome": view.get("status")}),
+            "proposal": prop,
+            "why_trunego": why_trunego or {},
+        },
+        "artifact_7_matching_report": {
+            "mode": row["mode"],
+            "batch_id": row.get("batch_id"),
+            "client": view.get("client_name"),
+            "freelancer": view.get("freelancer_name"),
+            "status": view.get("status"),
+            "matrix": [
+                {
+                    "pair_id": row["neg_id"],
+                    "client": view.get("client_name"),
+                    "freelancer": view.get("freelancer_name"),
+                    "status": view.get("status"),
+                    "agreed_price": prop["price"] if prop else "",
+                    "rounds": view.get("round"),
+                    "rejection_category": "" if prop else (view.get("reason") or "no_deal"),
+                }
+            ],
+        },
+        "artifact_8_electronic_agreement": agr or {"status": "not_generated_yet", "project_id": row.get("project_id")},
+    }
+
+
 def _load_authorized_artifacts(neg_id: str, request: Request) -> dict:
     init_artifact_schema()
+    if neg_id.startswith("TN-"):
+        from . import negotiation_engine as eng, negotiation_v2
+        with store._lock:
+            has_tbl = store._db().execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='trunego_sessions'"
+            ).fetchone()
+        row = eng.get_session_row(neg_id) if has_tbl else None
+        if row:
+            user = store.user_for(request.cookies.get("tn_session"))
+            if not user:
+                raise HTTPException(401, "Sign in to access negotiation artifacts.")
+            if user["id"] not in (row["client_id"], row["freelancer_id"]):
+                raise HTTPException(403, "Unauthorized access to private negotiation artifacts.")
+            view = eng.public_view(neg_id, user["id"])
+            why = negotiation_v2.build_why_trunego(json.loads(row["client_brief_json"]), view.get("proposal"), row["service_id"])
+            return build_v2_artifacts(row, view, why)
     if neg_id.startswith("TW-PROJ-"):
         user = store.user_for(request.cookies.get("tn_session"))
         if not user:

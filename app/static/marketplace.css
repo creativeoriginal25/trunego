@@ -391,3 +391,62 @@ html.light .rag-card { background: #f8f9fc; }
 @media (max-width: 600px) {
   .rag-bar { flex-direction: column; align-items: stretch; }
 }
+
+.nav-more { position: relative; }
+.nav-more summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; }
+.nav-more summary::-webkit-details-marker { display: none; }
+.nav-more-menu {
+  position: absolute;
+  right: 0;
+  top: 46px;
+  min-width: 210px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 40;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+.nav-more-menu a { padding: 8px 12px; border-radius: 10px; font-size: 13px; color: var(--text); }
+.nav-more-menu a:hover { background: var(--surface-2); }
+
+.adv-box {
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.adv-box summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--muted); }
+
+.sim-topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; }
+.sim-grid { display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 16px; margin-bottom: 18px; }
+@media (max-width: 960px) { .sim-grid { grid-template-columns: 1fr; } }
+.sim-price { font-size: 1.9rem; font-weight: 700; margin: 10px 0 6px; letter-spacing: -0.02em; }
+.sim-decision-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.sim-bounds { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.sim-graph-wrap { width: 100%; min-height: 220px; border: 1px solid var(--border); border-radius: 14px; padding: 8px; background: var(--surface-2); }
+.sim-hil {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--seller);
+  background: rgba(244, 208, 153, 0.08);
+}
+.sim-activities { display: flex; flex-direction: column; gap: 8px; max-height: 290px; overflow-y: auto; }
+.sim-act-item { padding: 8px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 13px; }
+.o2m-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.o2m-table th, .o2m-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.o2m-row-rec { background: rgba(145, 237, 199, 0.08); }
+html.light .sim-decision-box,
+html.light .sim-graph-wrap,
+html.light .sim-act-item { background: #f8f9fc; }

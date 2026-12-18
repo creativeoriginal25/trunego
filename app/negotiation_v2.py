@@ -1,0 +1,747 @@
+"""TruNego v2 API router: 3-step TruWork UX, NL brief extraction, resumable SSE simulator, HITL, & mutual agreement."""
+import asyncio
+import json
+import secrets
+import time
+from datetime import datetime, timezone
+from typing import Literal, Optional
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import artifacts, config, marketplace, marketplace_store as ms, negotiation_engine as eng, nl_parser, store
+from .llm import resolve_provider
+
+router = APIRouter(prefix="/api/v2", tags=["TruNego v2 Simulator"])
+
+
+def _ensure_policy_table() -> None:
+    eng.init_schema()
+    with store._lock:
+        db = store._db()
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS tn_policies("
+            "service INTEGER PRIMARY KEY, owner INTEGER, version REAL, unit TEXT, body TEXT)"
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trunego_saved_policies (
+              service_id INTEGER PRIMARY KEY,
+              owner_id INTEGER NOT NULL,
+              status TEXT NOT NULL DEFAULT 'active',
+              unit TEXT NOT NULL DEFAULT 'pages',
+              policy_json TEXT NOT NULL,
+              updated REAL NOT NULL
+            )
+            """
+        )
+        db.commit()
+
+
+def _need_user(request: Request) -> dict:
+    user = store.user_for(request.cookies.get("tn_session"))
+    if not user:
+        raise HTTPException(401, "Sign in to continue.")
+    return user
+
+
+def _role_of(user_id: int) -> str:
+    return ms.get_profile(user_id)["role"]
+
+
+def _session_for_participant(neg_id: str, user_id: int) -> dict:
+    row = eng.get_session_row(neg_id)
+    if not row:
+        raise HTTPException(404, "Negotiation session not found.")
+    if user_id not in (row["client_id"], row["freelancer_id"]):
+        raise HTTPException(403, "You are not authorized to access this negotiation.")
+    return row
+
+
+def build_why_trunego(client_brief: dict, proposal: Optional[dict], service_id: Optional[int] = None) -> dict:
+    """Compare A (lowest fixed price), B (lowest initially compliant), and C (TruNego negotiated proposal)."""
+    svcs = ms.list_services()
+    cap = int(client_brief.get("max_budget", 0) or 0)
+    max_days = int(client_brief.get("max_days", 14) or 14)
+    min_revs = int(client_brief.get("revisions", 0) or 0)
+    min_sup = int(client_brief.get("support_days", 0) or 0)
+
+    option_a = None
+    if svcs:
+        cheapest = min(svcs, key=lambda s: float(s["base_price"]))
+        option_a = {
+            "label": "Option A — Lowest fixed-price option",
+            "service_id": cheapest["id"],
+            "service_title": cheapest["title"],
+            "freelancer_name": cheapest["freelancer_name"],
+            "price": int(round(cheapest["base_price"])),
+            "delivery_days": int(cheapest["delivery_days"]),
+            "revisions": int(cheapest["revisions"]),
+            "meets_brief_without_negotiation": (
+                cheapest["base_price"] <= cap
+                and cheapest["delivery_days"] <= max_days
+                and cheapest["revisions"] >= min_revs
+                and cheapest["support_days"] >= min_sup
+            ),
+        }
+
+    compliant = [
+        s for s in svcs
+        if (cap <= 0 or s["base_price"] <= cap)
+        and s["delivery_days"] <= max_days
+        and s["revisions"] >= min_revs
+        and s["support_days"] >= min_sup
+    ]
+    option_b = None
+    if compliant:
+        best_b = min(compliant, key=lambda s: float(s["base_price"]))
+        option_b = {
+            "label": "Option B — Lowest initially compliant listing",
+            "service_id": best_b["id"],
+            "service_title": best_b["title"],
+            "freelancer_name": best_b["freelancer_name"],
+            "price": int(round(best_b["base_price"])),
+            "delivery_days": int(best_b["delivery_days"]),
+            "revisions": int(best_b["revisions"]),
+        }
+
+    target_svc = ms.get_service(service_id) if service_id else None
+    option_c = None
+    if proposal:
+        listed = int(round(target_svc["base_price"])) if target_svc else int(proposal["price"])
+        base_units = int(client_brief.get("target_units", proposal.get("units", 10)))
+        scope_changed = int(proposal.get("units", base_units)) < base_units
+        diff = listed - int(proposal["price"])
+        note = (
+            f"Adjusted scope to {proposal['units']} pages & {proposal['days']} days to meet your ₹{cap:,} cap (₹{max(0, diff):,} lower cost vs full listed scope)."
+            if scope_changed
+            else (
+                f"Saved ₹{diff:,} below the listed quote while keeping the full {proposal['units']}-page scope."
+                if diff > 0
+                else "Matched full requirements at an agreed fee."
+            )
+        )
+        option_c = {
+            "label": "Option C — TruNego negotiated proposal",
+            "price": int(proposal["price"]),
+            "scope_units": int(proposal["units"]),
+            "delivery_days": int(proposal["days"]),
+            "revisions": int(proposal["revisions"]),
+            "support_days": int(proposal["support"]),
+            "scope_changed": scope_changed,
+            "price_diff_from_listed": diff,
+            "explanation": note,
+        }
+
+    return {
+        "option_a_lowest_fixed": option_a,
+        "option_b_lowest_compliant": option_b,
+        "option_c_negotiated": option_c,
+        "headline": (
+            option_c["explanation"]
+            if option_c
+            else (
+                "No fixed listing met every mandatory constraint; TruNego kept negotiations safe without breaking owner limits."
+                if not option_b
+                else "Compare fixed listings against TruNego negotiated outcomes."
+            )
+        ),
+    }
+
+
+def _persist_v2_artifacts(neg_id: str) -> None:
+    """Save redacted 8-artifact packet for a finished v2 session."""
+    row = eng.get_session_row(neg_id)
+    if not row:
+        return
+    try:
+        view = eng.public_view(neg_id, row["client_id"])
+    except Exception:
+        return
+    why = build_why_trunego(json.loads(row["client_brief_json"]), view.get("proposal"), row["service_id"])
+    art = artifacts.build_v2_artifacts(row, view, why)
+    events = [
+        {"type": "turn", "round": t["round"], "role": t["role"], "action": t["action"], "price": t["offer_price"]}
+        for t in view["turns"]
+    ]
+    checks = [
+        {"pair_id": neg_id, "check_name": g["category"], "passed": False, "category": g["safe_reason"]}
+        for g in view["guardrail_events"]
+    ] or [{"pair_id": neg_id, "check_name": "ALL_TURNS_VALIDATED", "passed": True, "category": "passed"}]
+    artifacts.save_run_artifacts(
+        neg_id=neg_id,
+        source="truwork_v2",
+        artifacts=art,
+        events=events,
+        checks=checks,
+        owner_user_id=row["client_id"],
+        client_user_id=row["client_id"],
+        freelancer_user_id=row["freelancer_id"],
+    )
+
+
+# ------------------------------------------------ Freelancer Saved Policies ---
+class PolicySaveIn(BaseModel):
+    unit: str = Field(default="pages", min_length=1, max_length=24)
+    quote: Optional[int] = Field(default=None, gt=0)
+    floor: int = Field(..., ge=500, le=10_000_000)
+    days: int = Field(default=10, ge=1, le=365)
+    units: int = Field(default=10, ge=1, le=200)
+    revisions: int = Field(default=2, ge=0, le=30)
+    support: int = Field(default=14, ge=0, le=365)
+    credit: int = Field(default=1000, ge=0, le=1_000_000)
+    extension: int = Field(default=500, ge=0, le=1_000_000)
+    capacity: int = Field(default=1, ge=1, le=20)
+    mandatory_deliverables: list[str] = Field(default_factory=list)
+    optional_deliverables: list[str] = Field(default_factory=list)
+    payment_terms: str = Field(default="50% upfront, 50% on delivery", max_length=120)
+    approval_mode: Literal["auto", "ask_below_target"] = "auto"
+    strategy_preference: Literal["balanced", "firm", "cooperative"] = "balanced"
+    enabled: bool = True
+
+
+@router.get("/services/{service_id}/policy")
+def get_service_policy(service_id: int, request: Request):
+    _ensure_policy_table()
+    user = _need_user(request)
+    svc = ms.get_service(service_id)
+    if not svc or not svc["active"]:
+        raise HTTPException(404, "Service not found.")
+    if svc["freelancer_id"] != user["id"]:
+        raise HTTPException(403, "Only the listing owner can view private policy limits.")
+
+    with store._lock:
+        db = store._db()
+        saved = db.execute("SELECT * FROM trunego_saved_policies WHERE service_id=?", (service_id,)).fetchone()
+        active_row = db.execute("SELECT unit, body FROM tn_policies WHERE service=? AND owner=?", (service_id, user["id"])).fetchone()
+
+    if saved:
+        pol = json.loads(saved["policy_json"])
+        return {
+            "service_id": service_id,
+            "status": saved["status"] if active_row or saved["status"] != "active" else "active",
+            "enabled": bool(active_row),
+            "unit": saved["unit"],
+            "policy": pol,
+        }
+    default_floor = max(500, int(round(svc["base_price"] * 0.8)))
+    return {
+        "service_id": service_id,
+        "status": "active" if active_row else "disabled",
+        "enabled": bool(active_row),
+        "unit": active_row["unit"] if active_row else "pages",
+        "policy": json.loads(active_row["body"]) if active_row else {
+            "quote": int(round(svc["base_price"])),
+            "floor": default_floor,
+            "units": 10,
+            "days": int(svc["delivery_days"]),
+            "revisions": int(svc["revisions"]),
+            "support": int(svc["support_days"]),
+            "credit": 1000,
+            "extension": 500,
+            "capacity": 1,
+            "mandatory_deliverables": [],
+            "optional_deliverables": [],
+            "payment_terms": "50% upfront, 50% on delivery",
+            "approval_mode": "auto",
+            "strategy_preference": "balanced",
+        },
+    }
+
+
+@router.put("/services/{service_id}/policy")
+def save_service_policy(service_id: int, body: PolicySaveIn, request: Request):
+    _ensure_policy_table()
+    user = _need_user(request)
+    if _role_of(user["id"]) != "freelancer":
+        raise HTTPException(403, "Only freelancer accounts can configure service policies.")
+    svc = ms.get_service(service_id)
+    if not svc or not svc["active"] or svc["freelancer_id"] != user["id"]:
+        raise HTTPException(403, "Only the listing owner can configure this policy.")
+
+    quote = int(body.quote or round(svc["base_price"]))
+    if body.floor > quote:
+        raise HTTPException(422, "Minimum acceptable fee cannot exceed the listed price.")
+
+    pol_dict = body.model_dump()
+    pol_dict["quote"] = quote
+    tn_body = {
+        "quote": quote,
+        "floor": body.floor,
+        "units": body.units,
+        "days": body.days,
+        "revisions": body.revisions,
+        "support": body.support,
+        "credit": body.credit,
+        "extension": body.extension,
+        "capacity": body.capacity,
+    }
+    now = time.time()
+    status = "active" if body.enabled else "suspended"
+    with store._lock:
+        db = store._db()
+        db.execute(
+            "INSERT OR REPLACE INTO trunego_saved_policies (service_id, owner_id, status, unit, policy_json, updated) VALUES (?,?,?,?,?,?)",
+            (service_id, user["id"], status, body.unit, json.dumps(pol_dict), now),
+        )
+        if body.enabled:
+            db.execute(
+                "INSERT OR REPLACE INTO tn_policies (service, owner, version, unit, body) VALUES (?,?,?,?,?)",
+                (service_id, user["id"], svc["updated"], body.unit, json.dumps(tn_body)),
+            )
+        else:
+            db.execute("DELETE FROM tn_policies WHERE service=? AND owner=?", (service_id, user["id"]))
+        db.commit()
+    return {"ok": True, "enabled": body.enabled, "status": status, "policy": pol_dict}
+
+
+@router.post("/services/{service_id}/policy/status")
+def set_policy_status(service_id: int, action: Literal["enable", "suspend", "revoke"], request: Request):
+    _ensure_policy_table()
+    user = _need_user(request)
+    svc = ms.get_service(service_id)
+    if not svc or svc["freelancer_id"] != user["id"]:
+        raise HTTPException(403, "Only the listing owner can manage this AI policy.")
+
+    with store._lock:
+        db = store._db()
+        saved = db.execute("SELECT * FROM trunego_saved_policies WHERE service_id=?", (service_id,)).fetchone()
+        if action in ("suspend", "revoke"):
+            new_status = "suspended" if action == "suspend" else "revoked"
+            db.execute("DELETE FROM tn_policies WHERE service=? AND owner=?", (service_id, user["id"]))
+            if saved:
+                db.execute("UPDATE trunego_saved_policies SET status=?, updated=? WHERE service_id=?",
+                           (new_status, time.time(), service_id))
+            db.commit()
+            return {"ok": True, "enabled": False, "status": new_status}
+
+        # action == "enable"
+        if not saved:
+            pol = {
+                "quote": int(round(svc["base_price"])),
+                "floor": max(500, int(round(svc["base_price"] * 0.8))),
+                "units": 10,
+                "days": int(svc["delivery_days"]),
+                "revisions": int(svc["revisions"]),
+                "support": int(svc["support_days"]),
+                "credit": 1000,
+                "extension": 500,
+                "capacity": 1,
+            }
+            unit = "pages"
+            db.execute(
+                "INSERT OR REPLACE INTO trunego_saved_policies VALUES (?,?,?,?,?,?)",
+                (service_id, user["id"], "active", unit, json.dumps(pol), time.time()),
+            )
+        else:
+            pol = json.loads(saved["policy_json"])
+            unit = saved["unit"]
+            db.execute("UPDATE trunego_saved_policies SET status='active', updated=? WHERE service_id=?",
+                       (time.time(), service_id))
+        tn_body = {k: pol[k] for k in ("quote", "floor", "units", "days", "revisions", "support", "credit", "extension") if k in pol}
+        tn_body["capacity"] = pol.get("capacity", 1)
+        db.execute("INSERT OR REPLACE INTO tn_policies VALUES (?,?,?,?,?)",
+                   (service_id, user["id"], svc["updated"], unit, json.dumps(tn_body)))
+        db.commit()
+    return {"ok": True, "enabled": True, "status": "active"}
+
+
+# ------------------------------------------- NL Brief Extraction & Sessions ---
+class ExtractIn(BaseModel):
+    text: str = Field(min_length=2, max_length=1500)
+    use_llm: bool = True
+
+
+@router.post("/brief/extract")
+def extract_brief(body: ExtractIn, request: Request):
+    _need_user(request)
+    try:
+        res = nl_parser.extract_client_brief(body.text, use_llm=body.use_llm and bool(config.GEMINI_API_KEY))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"extracted": res, "method": res.get("extraction_method", "deterministic"), "clarification_needed": None}
+
+
+class StartNegotiationIn(BaseModel):
+    service_id: int
+    work_summary: str = Field(default="Custom freelance project", min_length=2, max_length=500)
+    max_budget: int = Field(..., ge=500, le=10_000_000)
+    max_days: int = Field(default=14, ge=1, le=365)
+    target_units: int = Field(default=10, ge=1, le=200)
+    min_units: int = Field(default=7, ge=1, le=200)
+    revisions: int = Field(default=2, ge=0, le=30)
+    support_days: int = Field(default=7, ge=0, le=365)
+    priority: Literal["scope", "price", "speed"] = "scope"
+    mandatory_deliverables: list[str] = Field(default_factory=list)
+    compromise_notes: str = Field(default="", max_length=300)
+    persona: Literal["collaborative", "firm", "balanced"] = "balanced"
+    provider: Literal["auto", "mock", "gemini"] = "auto"
+    max_rounds: int = Field(default=5, ge=2, le=8)
+    sync: bool = False
+
+
+@router.post("/negotiations")
+def start_v2_negotiation(body: StartNegotiationIn, request: Request):
+    user = _need_user(request)
+    if _role_of(user["id"]) != "client":
+        raise HTTPException(403, "Only client accounts can initiate service negotiations.")
+    svc = ms.get_service(body.service_id)
+    if not svc or not svc["active"]:
+        raise HTTPException(404, "Service not found.")
+    if svc["freelancer_id"] == user["id"]:
+        raise HTTPException(409, "You cannot negotiate on your own listing.")
+    if body.min_units > body.target_units:
+        raise HTTPException(422, "Minimum acceptable scope cannot exceed requested scope.")
+
+    prov = resolve_provider(config.LLM_PROVIDER if body.provider == "auto" else body.provider)
+    brief = {
+        "work_summary": body.work_summary,
+        "max_budget": body.max_budget,
+        "max_days": body.max_days,
+        "target_units": body.target_units,
+        "min_units": body.min_units,
+        "revisions": body.revisions,
+        "support_days": body.support_days,
+        "priority": body.priority,
+        "mandatory_deliverables": body.mandatory_deliverables,
+        "compromise_notes": body.compromise_notes,
+        "persona": body.persona,
+    }
+    try:
+        sess = eng.create_negotiation(
+            service_id=body.service_id,
+            client_id=user["id"],
+            client_brief=brief,
+            provider=prov,
+            max_rounds=body.max_rounds,
+            mode="one_to_one",
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    neg_id = sess["neg_id"]
+    if body.sync:
+        res = eng.step_negotiation(neg_id, pace_s=0.0)
+        if res["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+            _persist_v2_artifacts(neg_id)
+    else:
+        eng.start_background(neg_id, pace_s=config.TURN_PACE_SECONDS)
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(brief, view.get("proposal"), body.service_id)
+    return view
+
+
+class OneToManyIn(BaseModel):
+    work_summary: str = Field(default="Custom project", min_length=2, max_length=500)
+    max_budget: int = Field(..., ge=500, le=10_000_000)
+    max_days: int = Field(default=14, ge=1, le=365)
+    target_units: int = Field(default=10, ge=1, le=200)
+    min_units: int = Field(default=7, ge=1, le=200)
+    revisions: int = Field(default=2, ge=0, le=30)
+    support_days: int = Field(default=7, ge=0, le=365)
+    priority: Literal["scope", "price", "speed"] = "scope"
+    mandatory_deliverables: list[str] = Field(default_factory=list)
+    service_ids: Optional[list[int]] = None
+    provider: Literal["auto", "mock", "gemini"] = "auto"
+
+
+@router.post("/negotiations/one-to-many")
+def start_one_to_many(body: OneToManyIn, request: Request):
+    user = _need_user(request)
+    if _role_of(user["id"]) != "client":
+        raise HTTPException(403, "Only client accounts can run 1-to-many comparison.")
+    prov = "mock" if body.provider != "gemini" else resolve_provider("gemini")
+    brief = body.model_dump(exclude={"service_ids", "provider"})
+    try:
+        res = eng.run_one_to_many(user["id"], brief, provider=prov, service_ids=body.service_ids)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    for c in res["comparison"]:
+        _persist_v2_artifacts(c["neg_id"])
+    rec = next((c for c in res["comparison"] if c["neg_id"] == res["recommended_neg_id"]), None)
+    res["why_trunego"] = build_why_trunego(
+        brief,
+        {
+            "price": rec["negotiated_price"],
+            "units": rec["scope_units"],
+            "days": rec["delivery_days"],
+            "revisions": rec["revisions"],
+            "support": rec["support_days"],
+        } if rec else None,
+        rec["service_id"] if rec else None,
+    )
+    return res
+
+
+@router.get("/negotiations")
+def list_my_v2_negotiations(request: Request):
+    eng.init_schema()
+    user = _need_user(request)
+    with store._lock:
+        rows = store._db().execute(
+            "SELECT * FROM trunego_sessions WHERE client_id=? OR freelancer_id=? ORDER BY updated DESC LIMIT 50",
+            (user["id"], user["id"]),
+        ).fetchall()
+    items = []
+    notifications = []
+    for r in rows:
+        d = dict(r)
+        st = json.loads(d["state_json"])
+        role = "client" if d["client_id"] == user["id"] else "freelancer"
+        prop = st.get("proposal")
+        item = {
+            "neg_id": d["neg_id"],
+            "service_id": d["service_id"],
+            "project_id": d.get("project_id"),
+            "service_title": st.get("service_title"),
+            "client_name": st.get("client_name"),
+            "freelancer_name": st.get("freelancer_name"),
+            "your_role": role,
+            "mode": d["mode"],
+            "status": d["status"],
+            "paused": bool(d["paused"]),
+            "round": d["round"],
+            "max_rounds": d["max_rounds"],
+            "provider_used": d["provider_used"],
+            "proposed_price": prop["price"] if prop else None,
+            "updated": d["updated"],
+        }
+        items.append(item)
+        if (role == "client" and d["status"] == "WAITING_FOR_CLIENT") or (
+            role == "freelancer" and d["status"] == "WAITING_FOR_FREELANCER"
+        ):
+            notifications.append({"neg_id": d["neg_id"], "kind": "action_required", "text": f"{st.get('service_title')}: AI needs your decision."})
+        elif d["status"] == "PROPOSAL_READY":
+            notifications.append({"neg_id": d["neg_id"], "kind": "proposal_ready", "text": f"{st.get('service_title')}: Proposal ready (₹{prop['price']:,}) — approve to generate agreement."})
+        elif d["status"] in ("AGREEMENT_GENERATED", "SIGNED"):
+            notifications.append({"neg_id": d["neg_id"], "kind": "agreement", "text": f"{st.get('service_title')}: Electronic agreement awaiting action."})
+    return {"negotiations": items, "notifications": notifications}
+
+
+@router.get("/negotiations/{neg_id}")
+def get_v2_negotiation(neg_id: str, request: Request):
+    user = _need_user(request)
+    row = _session_for_participant(neg_id, user["id"])
+    if row["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+        with store._lock:
+            exists = store._db().execute("SELECT 1 FROM negotiation_artifacts WHERE neg_id=?", (neg_id,)).fetchone()
+        if not exists:
+            _persist_v2_artifacts(neg_id)
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(json.loads(row["client_brief_json"]), view.get("proposal"), row["service_id"])
+    return view
+
+
+@router.get("/negotiations/{neg_id}/events")
+async def stream_v2_negotiation(neg_id: str, request: Request):
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+
+    async def gen():
+        last_sig = None
+        for _ in range(180):
+            if await request.is_disconnected():
+                break
+            row = eng.get_session_row(neg_id)
+            if not row:
+                break
+            view = eng.public_view(neg_id, user["id"])
+            sig = (view["status"], view["paused"], len(view["turns"]), len(view["activities"]), bool(view["pending_approval"]))
+            if sig != last_sig:
+                last_sig = sig
+                if view["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+                    _persist_v2_artifacts(neg_id)
+                    view["why_trunego"] = build_why_trunego(json.loads(row["client_brief_json"]), view.get("proposal"), row["service_id"])
+                yield f"data: {json.dumps(view, ensure_ascii=False, default=str)}\n\n"
+            if view["status"] in ("PROPOSAL_READY", "NO_DEAL", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER", "CANCELLED", "AGREEMENT_GENERATED", "PROJECT_CONFIRMED"):
+                break
+            await asyncio.sleep(0.35)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+@router.post("/negotiations/{neg_id}/step")
+def step_v2_negotiation(neg_id: str, request: Request):
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+    res = eng.step_negotiation(neg_id, pace_s=0.0)
+    if res["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+        _persist_v2_artifacts(neg_id)
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(json.loads(res["client_brief_json"]), view.get("proposal"), res["service_id"])
+    return view
+
+
+class HumanDecisionIn(BaseModel):
+    approval_id: str = Field(min_length=4, max_length=64)
+    decision: Literal["increase_budget", "adjust_scope", "keep_limit", "revise_floor", "walk_away"]
+    new_amount: Optional[int] = Field(default=None, ge=500, le=10_000_000)
+    new_min_units: Optional[int] = Field(default=None, ge=1, le=200)
+    sync: bool = False
+
+
+@router.post("/negotiations/{neg_id}/decision")
+def submit_human_decision(neg_id: str, body: HumanDecisionIn, request: Request):
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+    try:
+        res = eng.apply_human_decision(
+            neg_id=neg_id,
+            user_id=user["id"],
+            approval_id=body.approval_id,
+            decision=body.decision,
+            new_amount=body.new_amount,
+            new_min_units=body.new_min_units,
+            pace_s=0.0 if body.sync else config.TURN_PACE_SECONDS,
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if res["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+        _persist_v2_artifacts(neg_id)
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(json.loads(res["client_brief_json"]), view.get("proposal"), res["service_id"])
+    return view
+
+
+@router.post("/negotiations/{neg_id}/pause")
+def pause_v2(neg_id: str, request: Request):
+    user = _need_user(request)
+    try:
+        eng.pause_session(neg_id, user["id"])
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    return eng.public_view(neg_id, user["id"])
+
+
+@router.post("/negotiations/{neg_id}/resume")
+def resume_v2(neg_id: str, request: Request, sync: bool = False):
+    user = _need_user(request)
+    row = _session_for_participant(neg_id, user["id"])
+    if row["paused_by"] and row["paused_by"] != user["id"]:
+        raise HTTPException(403, "Only the participant who paused can resume.")
+    try:
+        with store._lock:
+            store._db().execute("UPDATE trunego_sessions SET paused=0, paused_by=NULL, updated=? WHERE neg_id=?", (time.time(), neg_id))
+            store._db().commit()
+        if sync:
+            res = eng.step_negotiation(neg_id, pace_s=0.0)
+            if res["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+                _persist_v2_artifacts(neg_id)
+        else:
+            eng.start_background(neg_id, pace_s=config.TURN_PACE_SECONDS)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    return eng.public_view(neg_id, user["id"])
+
+
+@router.post("/negotiations/{neg_id}/cancel")
+def cancel_v2(neg_id: str, request: Request):
+    user = _need_user(request)
+    try:
+        eng.cancel_session(neg_id, user["id"])
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    return eng.public_view(neg_id, user["id"])
+
+
+class V2DealApproveIn(BaseModel):
+    approved: bool = True
+
+
+@router.post("/negotiations/{neg_id}/approve-deal")
+def approve_v2_deal(neg_id: str, body: V2DealApproveIn, request: Request):
+    """Mutual approval converts a PROPOSAL_READY negotiation into a TruWork project + v1 e-agreement."""
+    user = _need_user(request)
+    row = _session_for_participant(neg_id, user["id"])
+    if row["status"] not in ("PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED"):
+        raise HTTPException(409, "Deal approval is available only when a proposal is ready.")
+
+    state = json.loads(row["state_json"])
+    if not body.approved:
+        state["outcome"] = "NO_DEAL"
+        state["reason"] = "Proposal rejected before agreement generation."
+        with store._lock:
+            store._db().execute("UPDATE trunego_sessions SET status='NO_DEAL', state_json=?, updated=? WHERE neg_id=?",
+                                (json.dumps(state), time.time(), neg_id))
+            store._db().commit()
+        _persist_v2_artifacts(neg_id)
+        return eng.public_view(neg_id, user["id"])
+
+    role = "client" if row["client_id"] == user["id"] else "freelancer"
+    approvals = dict(state.get("approvals") or {"client": False, "freelancer": False})
+    approvals[role] = True
+    state["approvals"] = approvals
+    policy = json.loads(row["freelancer_policy_json"])
+    brief = json.loads(row["client_brief_json"])
+    view = eng.public_view(neg_id, user["id"])
+    prop = view.get("proposal")
+
+    project_id = row.get("project_id")
+    new_status = "APPROVED" if not (approvals["client"] and approvals["freelancer"]) else "AGREEMENT_GENERATED"
+
+    with store._lock:
+        db = store._db()
+        if approvals["client"] and approvals["freelancer"] and not project_id:
+            # Atomic capacity check to prevent double booking across concurrent clients
+            cap = int(policy.get("capacity", 1) or 1)
+            active_confirmed = db.execute(
+                "SELECT COUNT(*) FROM projects WHERE freelancer_id=? AND status='project_confirmed'",
+                (row["freelancer_id"],),
+            ).fetchone()[0]
+            if active_confirmed >= cap:
+                raise HTTPException(409, "Freelancer capacity is already full for active confirmed projects.")
+
+        db.execute(
+            "UPDATE trunego_sessions SET status=?, state_json=?, updated=? WHERE neg_id=?",
+            (new_status if approvals["client"] and approvals["freelancer"] else "PROPOSAL_READY", json.dumps(state), time.time(), neg_id),
+        )
+        db.commit()
+
+    if approvals["client"] and approvals["freelancer"] and not project_id and prop:
+        svc = ms.get_service(row["service_id"])
+        agreed_terms = {
+            "Scope": f"{prop['units']} {policy.get('unit', 'pages')} ({brief.get('work_summary', '')[:120]})",
+            "Delivery deadline": f"{prop['days']} days from confirmation",
+            "Revisions": f"{prop['revisions']} revision rounds",
+            "Payment terms": policy.get("payment_terms", "100% upon mutual agreement signing (Sandbox Test Payment)"),
+            "Support period": f"{prop['support']} days post-delivery support",
+        }
+        proj = ms.create_project(
+            service_id=row["service_id"],
+            client_id=row["client_id"],
+            freelancer_id=row["freelancer_id"],
+            title=state["service_title"],
+            description=brief.get("work_summary") or (svc["description"] if svc else ""),
+            room_code=neg_id,
+            client_token=secrets.token_urlsafe(12),
+        )
+        proj = ms.update_project(
+            proj["id"],
+            status="agreement_generated",
+            negotiation_outcome="deal",
+            agreed_price=float(prop["price"]),
+            agreed_terms=agreed_terms,
+            fairness_summary=view.get("fairness"),
+            client_deal_approved=1,
+            freelancer_deal_approved=1,
+        )
+        content = marketplace._build_agreement_content(proj, svc, version=1)
+        ms.create_agreement(proj["id"], content["agreement_uid"], 1, content, marketplace._agreement_hash(content))
+        project_id = proj["id"]
+        with store._lock:
+            store._db().execute(
+                "UPDATE trunego_sessions SET project_id=?, status='AGREEMENT_GENERATED', updated=? WHERE neg_id=?",
+                (project_id, time.time(), neg_id),
+            )
+            store._db().commit()
+
+    _persist_v2_artifacts(neg_id)
+    out = eng.public_view(neg_id, user["id"])
+    out["approvals"] = approvals
+    out["project_id"] = project_id
+    out["why_trunego"] = build_why_trunego(brief, prop, row["service_id"])
+    return out

@@ -15,13 +15,17 @@
     </a>
     <nav class="nav" aria-label="Marketplace navigation">
       <button type="button" data-view="browse" class="active">Browse Services</button>
-      <button type="button" data-view="clientDash" id="navClient">Client Dashboard</button>
-      <button type="button" data-view="freelancerDash" id="navFreelancer">Freelancer Dashboard</button>
-      <div class="row">
-      <a class="pill" href="/live">2-Device Rooms</a>
-      <a class="pill" href="/quickmatch">QuickMatch</a>
-      <a class="pill" href="/freelance">Policy &amp; Evidence Desk</a>
-    </div>
+      <button type="button" data-view="clientDash" id="navClient">My Negotiations &amp; Projects</button>
+      <button type="button" data-view="freelancerDash" id="navFreelancer">My Services &amp; Policy</button>
+      <button type="button" data-view="notifications" id="navNotifs" class="hidden">Notifications <span class="badge" id="notifCount">0</span></button>
+      <details class="nav-more">
+        <summary class="pill" style="min-height:40px; padding:0 14px; font-size:13px;">Demo Lab ▾</summary>
+        <div class="nav-more-menu">
+          <a href="/quickmatch">Many-to-Many Market</a>
+          <a href="/freelance">Policy &amp; Evidence Desk</a>
+          <a href="/live">2-Device Legacy Room</a>
+        </div>
+      </details>
       <button type="button" class="pill" id="themeToggle" aria-label="Toggle light mode">☀️ Light</button>
       <button type="button" class="pill" id="authStatusBtn">Sign in</button>
     </nav>
@@ -31,10 +35,12 @@
     <!-- VIEW 1: HOME & BROWSE SERVICES -->
     <section id="viewBrowse">
       <div class="hero">
-        <h1>Hire Freelancers Without Awkward Price Haggling.</h1>
-        <p>Browse verified freelance services, set your private budget &amp; terms, and let <strong>TruNego</strong> AI agents negotiate a fair deal—followed by an electronic agreement and Razorpay sandbox checkout.</p>
+        <div class="badge" style="margin-bottom:10px;">You set the limits. Your AI negotiates. You stay in control.</div>
+        <h1>Hire Freelancers Without Awkward Haggling.</h1>
+        <p><strong>Step 1:</strong> Tell us what you need. &nbsp;·&nbsp; <strong>Step 2:</strong> Let TruNego AI agents negotiate within strict owner limits. &nbsp;·&nbsp; <strong>Step 3:</strong> Review, approve, sign e-agreement &amp; pay.</p>
         <div class="row">
           <button type="button" class="pill primary" id="heroExplore">Explore Services</button>
+          <button type="button" class="pill" id="heroCompareBtn">Compare Best Freelancers (1-to-Many)</button>
           <button type="button" class="pill" id="heroPublish">Publish a Service (Freelancer)</button>
         </div>
       </div>
@@ -45,13 +51,13 @@
       </div>
       <div class="panel" style="padding:14px 18px; margin-bottom:18px;">
         <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-          <strong>Marketplace AI Assistant (SQLite FTS5 RAG)</strong>
-          <span class="hint">Grounded in published services only · Private limits blocked</span>
+          <strong>Ask TruNego</strong>
+          <span class="hint">Verified against live listings · Private limits stay hidden</span>
         </div>
         <div class="rag-bar">
           <input id="ragInput" placeholder="Ask e.g. Which web developers offer services below ₹25,000?">
           <button type="button" class="pill" id="ragMicBtn" aria-label="Voice input for marketplace assistant" aria-pressed="false">🎙️ Voice</button>
-          <button type="button" class="pill primary" id="ragAskBtn">Ask Assistant</button>
+          <button type="button" class="pill primary" id="ragAskBtn">Ask TruNego</button>
         </div>
         <p id="ragVoiceStatus" class="hint" style="margin:6px 0 0;" aria-live="polite"></p>
         <p id="ragFilter" class="hint" style="margin:6px 0 0; color:var(--buyer);"></p>
@@ -68,6 +74,113 @@
       <div class="two-col" style="margin-top: 16px;">
         <div class="panel" id="serviceDetailPanel"></div>
         <div class="panel" id="freelancerProfilePanel"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 2B: INTERACTIVE LIVE NEGOTIATION SIMULATOR (v2 3-Step Flow) -->
+    <section id="viewSimulator" class="hidden">
+      <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+        <button type="button" class="pill" id="simBackBtn">← Back</button>
+        <div class="row">
+          <span class="badge">STEP 2 &amp; 3 · LIVE TRUNEGO NEGOTIATION SIMULATOR</span>
+        </div>
+      </div>
+
+      <!-- TOP BAR -->
+      <div class="panel sim-topbar" id="simTopBar">
+        <div>
+          <h2 id="simTitle" style="margin:0 0 4px;">Negotiation Simulator</h2>
+          <div class="row">
+            <span class="badge" id="simModeBadge">One-to-One</span>
+            <span class="badge" id="simStatusBadge">CREATED</span>
+            <span class="badge" id="simRoundBadge">Round 0 / 5</span>
+            <span class="badge" id="simElapsedBadge">0.0s</span>
+            <span class="badge" id="simProviderBadge">provider</span>
+          </div>
+        </div>
+        <div class="row">
+          <button type="button" class="pill" id="simPauseBtn">Pause</button>
+          <button type="button" class="pill primary hidden" id="simResumeBtn">Resume</button>
+          <button type="button" class="pill danger" id="simStopBtn">Stop</button>
+        </div>
+      </div>
+
+      <!-- LIVE SPLIT WORKSPACE: CLIENT AGENT | CONVERGENCE GRAPH | FREELANCER AGENT -->
+      <div class="sim-grid">
+        <div class="panel sim-agent" id="simClientPanel">
+          <div class="row" style="justify-content:space-between;">
+            <strong style="color:var(--buyer);">Client AI Agent</strong>
+            <span class="badge" id="simClientStrategy">Waiting</span>
+          </div>
+          <div class="sim-price" id="simClientOffer">—</div>
+          <p class="hint" id="simClientTerms">No public offer yet.</p>
+          <p class="hint" id="simClientActivity" style="color:var(--buyer);"></p>
+          <div id="simClientDecision" class="sim-decision-box"></div>
+          <div id="simClientBounds" class="sim-bounds"></div>
+        </div>
+
+        <div class="panel sim-center">
+          <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+            <strong>Live Price Convergence Graph</strong>
+            <span class="badge" id="simGapBadge">Gap: —</span>
+          </div>
+          <p class="hint" style="margin:0 0 8px;">Blue: Client offers · Orange: Freelancer asks · Green: Proposal · Private limits are never plotted.</p>
+          <div id="simGraphWrap" class="sim-graph-wrap"></div>
+          <div id="simHilBox" class="sim-hil hidden"></div>
+        </div>
+
+        <div class="panel sim-agent" id="simFreelancerPanel">
+          <div class="row" style="justify-content:space-between;">
+            <strong style="color:var(--seller);">Freelancer AI Agent</strong>
+            <span class="badge" id="simFreelancerStrategy">Waiting</span>
+          </div>
+          <div class="sim-price" id="simFreelancerAsk">—</div>
+          <p class="hint" id="simFreelancerTerms">No public quote yet.</p>
+          <p class="hint" id="simFreelancerActivity" style="color:var(--seller);"></p>
+          <div id="simFreelancerDecision" class="sim-decision-box"></div>
+          <div id="simFreelancerBounds" class="sim-bounds"></div>
+        </div>
+      </div>
+
+      <!-- PROPOSAL APPROVAL & AGREEMENT HANDOFF + WHY TRUNEGO -->
+      <div id="simProposalBox" class="panel hidden"></div>
+      <div id="simWhyBox" class="panel hidden"></div>
+
+      <!-- BOTTOM TIMELINE + ACTIVITIES + EVIDENCE -->
+      <div class="two-col">
+        <div class="panel">
+          <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+            <h3 style="margin:0;">Live Negotiation Timeline</h3>
+            <div class="row" id="simEvidenceBtns"></div>
+          </div>
+          <div id="simTimeline" class="chat"></div>
+        </div>
+        <div class="panel">
+          <h3>Live Backend Agent Activity &amp; Guardrails</h3>
+          <div id="simActivities" class="sim-activities"></div>
+          <h4 style="margin-top:16px;">Guardrail Audit Log</h4>
+          <div id="simGuardrails" class="hint">All published turns validated within owner limits.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2C: 1-TO-MANY COMPARISON TABLE -->
+    <section id="viewOneToMany" class="hidden">
+      <div class="row" style="justify-content:space-between; margin-bottom:12px;">
+        <button type="button" class="pill" id="o2mBackBtn">← Back to services</button>
+        <span class="badge">ONE-TO-MANY ISOLATED COMPARISON</span>
+      </div>
+      <div class="panel" id="o2mHeader"></div>
+      <div class="panel" id="o2mWhyBox"></div>
+      <div class="panel" id="o2mTableWrap"></div>
+    </section>
+
+    <!-- VIEW 2D: NOTIFICATIONS -->
+    <section id="viewNotifications" class="hidden">
+      <div class="panel">
+        <h2 style="margin-top:0;">Notifications &amp; Action Queue</h2>
+        <p class="hint">Human-in-the-loop approvals, proposals awaiting review, agreements, and payments.</p>
+        <div id="notifsList"></div>
       </div>
     </section>
 
@@ -181,11 +294,18 @@
       <div class="panel">
         <div class="row" style="justify-content: space-between;">
           <div>
-            <h2>Client Dashboard</h2>
-            <p class="hint">Track your negotiations, electronic agreements, and sandbox payments.</p>
+            <h2>My Negotiations &amp; Projects</h2>
+            <p class="hint">Track live autonomous TruNego negotiations, proposals, e-agreements, and Razorpay sandbox payments.</p>
           </div>
-          <button type="button" class="pill primary" id="clientBrowseBtn">+ Hire New Service</button>
+          <div class="row">
+            <button type="button" class="pill" id="clientCompareBtn">Compare Best Freelancers</button>
+            <button type="button" class="pill primary" id="clientBrowseBtn">+ Hire New Service</button>
+          </div>
         </div>
+      </div>
+      <div class="panel">
+        <h3>TruNego AI Negotiations</h3>
+        <div id="clientV2List"></div>
       </div>
       <div id="clientProjectsList"></div>
     </section>
@@ -210,41 +330,77 @@
         </div>
 
         <div class="panel">
-          <h3>Publish a New Service</h3>
+          <h3>Publish Service &amp; AI Negotiation Policy</h3>
+          <p class="hint">Only 4 core inputs required. Enable your AI agent once and let it handle eligible client offers automatically.</p>
           <form id="serviceForm">
-            <label for="sTitle">Service Title</label>
-            <input id="sTitle" required maxlength="120" placeholder="e.g. Custom FastAPI & React SaaS MVP">
-            <label for="sCat">Category</label>
-            <select id="sCat">
-              <option value="web-dev">Web Development</option>
-              <option value="ui-ux">UI/UX Design</option>
-              <option value="app-dev">App Development</option>
-              <option value="graphic-design">Graphic Design</option>
-              <option value="video-editing">Video Editing</option>
-              <option value="digital-marketing">Digital Marketing</option>
-            </select>
+            <label for="sTitle">1. Service Title</label>
+            <input id="sTitle" required maxlength="120" placeholder="e.g. Responsive 10-page E-Commerce Website">
+            <label for="sDesc">Service Description &amp; Deliverables</label>
+            <textarea id="sDesc" required minlength="10" placeholder="Describe included pages/deliverables, stack, and milestones..."></textarea>
             <div class="two-col">
-              <div><label for="sPrice">Listed Price (INR)</label><input id="sPrice" type="number" min="500" required></div>
-              <div><label for="sDays">Delivery Days</label><input id="sDays" type="number" min="1" value="7" required></div>
+              <div><label for="sPrice">2. Listed Price (INR)</label><input id="sPrice" type="number" min="500" required placeholder="25000"></div>
+              <div><label for="sFloor">3. Private Min Acceptable Fee (INR)</label><input id="sFloor" type="number" min="500" placeholder="19000 (stays private)"></div>
             </div>
-            <div class="two-col">
-              <div><label for="sRevs">Revisions</label><input id="sRevs" type="number" min="0" value="2"></div>
-              <div><label for="sSup">Support Days</label><input id="sSup" type="number" min="0" value="7"></div>
-            </div>
-            <label for="sDesc">Description</label>
-            <textarea id="sDesc" required minlength="10" placeholder="Describe deliverables, tech stack, and process..."></textarea>
-            <button type="submit" class="pill primary" style="margin-top: 12px;">Publish Service</button>
+            <label for="sDays">4. Delivery Time (Days)</label>
+            <input id="sDays" type="number" min="1" value="10" required>
+
+            <details class="adv-box" style="margin-top:12px;">
+              <summary>Advanced Preferences (revisions, scope discounts, capacity, strategy)</summary>
+              <label for="sCat">Category</label>
+              <select id="sCat">
+                <option value="web-dev">Web Development</option>
+                <option value="ui-ux">UI/UX Design</option>
+                <option value="app-dev">App Development</option>
+                <option value="graphic-design">Graphic Design</option>
+                <option value="video-editing">Video Editing</option>
+                <option value="digital-marketing">Digital Marketing</option>
+              </select>
+              <div class="two-col">
+                <div><label for="sUnits">Included Scope Units (e.g. pages)</label><input id="sUnits" type="number" min="1" value="10"></div>
+                <div><label for="sCapacity">Active Project Capacity</label><input id="sCapacity" type="number" min="1" max="20" value="2"></div>
+              </div>
+              <div class="two-col">
+                <div><label for="sRevs">Max Revisions</label><input id="sRevs" type="number" min="0" value="2"></div>
+                <div><label for="sSup">Support Period (Days)</label><input id="sSup" type="number" min="0" value="14"></div>
+              </div>
+              <div class="two-col">
+                <div><label for="sCredit">Discount / Reduced Page (INR)</label><input id="sCredit" type="number" min="0" value="1000"></div>
+                <div><label for="sExtension">Discount for Flexible Deadline (INR)</label><input id="sExtension" type="number" min="0" value="500"></div>
+              </div>
+              <label for="sPayPref">Preferred Payment Terms</label>
+              <input id="sPayPref" value="50% upfront, 50% on delivery" maxlength="120">
+              <div class="two-col">
+                <div>
+                  <label for="sStrat">Strategy Preference</label>
+                  <select id="sStrat"><option value="balanced">Balanced</option><option value="firm">Firm</option><option value="cooperative">Cooperative</option></select>
+                </div>
+                <div>
+                  <label for="sApprovalMode">Human Approval Mode</label>
+                  <select id="sApprovalMode"><option value="auto">Auto-negotiate within policy</option><option value="ask_below_target">Ask if near floor</option></select>
+                </div>
+              </div>
+              <label style="display:flex; gap:8px; align-items:center; margin-top:10px;">
+                <input type="checkbox" id="sAutoEnable" checked style="width:auto;">
+                <span>Enable AI Negotiation automatically upon publishing</span>
+              </label>
+            </details>
+
+            <button type="submit" class="pill primary" style="margin-top: 14px; width:100%;">Publish &amp; Enable AI Negotiation</button>
           </form>
           <p class="hint" id="svcMsg"></p>
         </div>
       </div>
 
       <div class="panel">
-        <h3>My Published Services</h3>
+        <h3>My Published Services &amp; AI Policies</h3>
         <div id="myServicesList" class="grid"></div>
       </div>
       <div class="panel">
-        <h3>Incoming Client Projects &amp; Negotiations</h3>
+        <h3>Incoming TruNego Negotiations</h3>
+        <div id="freelancerV2List"></div>
+      </div>
+      <div class="panel">
+        <h3>Incoming Client Projects &amp; Agreements</h3>
         <div id="freelancerProjectsList"></div>
       </div>
     </section>
@@ -289,6 +445,61 @@
       </div>
     </div>
     <p class="error" id="dlgErr"></p>
+  </dialog>
+
+  <!-- SIMPLIFIED STEP 1: CLIENT 4-FIELD + NATURAL LANGUAGE & VOICE BRIEF DIALOG -->
+  <dialog id="v2BriefDialog" style="max-width: 680px; width: 95vw;">
+    <div class="row" style="justify-content: space-between;">
+      <h2 id="v2BriefTitle" style="margin:0;">Step 1 · Tell Us What You Need</h2>
+      <button type="button" class="pill" id="closeV2BriefDlg">×</button>
+    </div>
+    <p class="hint" id="v2BriefSubtitle">Type or speak naturally, or edit the 4 quick cards below — then click <strong>Negotiate for Me</strong>.</p>
+
+    <div class="rag-bar" style="margin-bottom:10px;">
+      <input id="nlBriefInput" placeholder='e.g. "I need a 10-page website under ₹21,000 in 14 days, 7 pages ok, payment gateway compulsory"'>
+      <button type="button" class="pill" id="nlBriefMicBtn" aria-label="Voice input for negotiation brief">🎙️ Speak</button>
+      <button type="button" class="pill" id="nlExtractBtn">Extract</button>
+    </div>
+    <p class="hint" id="nlBriefStatus" style="margin:0 0 10px;"></p>
+
+    <div class="two-col">
+      <div><label for="c2Work">1. What work do you need?</label><input id="c2Work" maxlength="200" placeholder="e.g. Responsive e-commerce website"></div>
+      <div><label for="c2Budget">2. Maximum Budget (INR · Private)</label><input id="c2Budget" type="number" min="500" placeholder="21000"></div>
+    </div>
+    <div class="two-col">
+      <div><label for="c2Days">3. Delivery Deadline (Days)</label><input id="c2Days" type="number" min="1" value="14"></div>
+      <div><label for="c2Compromise">4. What are you willing to compromise on?</label><input id="c2Compromise" maxlength="200" placeholder="e.g. Minimum 7 pages, flexible deadline"></div>
+    </div>
+
+    <details class="adv-box" style="margin-top:10px;">
+      <summary>Advanced Preferences (scope units, mandatory items, AI provider)</summary>
+      <div class="two-col">
+        <div><label for="c2TargetUnits">Target Scope Units (e.g. pages)</label><input id="c2TargetUnits" type="number" min="1" value="10"></div>
+        <div><label for="c2MinUnits">Minimum Acceptable Units</label><input id="c2MinUnits" type="number" min="1" value="7"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="c2Revs">Minimum Revisions</label><input id="c2Revs" type="number" min="0" value="2"></div>
+        <div><label for="c2Sup">Minimum Support Days</label><input id="c2Sup" type="number" min="0" value="7"></div>
+      </div>
+      <label for="c2Mandatory">Mandatory Deliverables (comma-separated)</label>
+      <input id="c2Mandatory" placeholder="e.g. Payment integration, deployment">
+      <div class="two-col">
+        <div>
+          <label for="c2Priority">Optimization Priority</label>
+          <select id="c2Priority"><option value="scope">Preserve Scope</option><option value="price">Minimize Cost</option><option value="speed">Fastest Delivery</option></select>
+        </div>
+        <div>
+          <label for="c2Provider">AI Engine</label>
+          <select id="c2Provider"><option value="auto">Auto (Gemini if configured)</option><option value="gemini">Gemini Live</option><option value="mock">Offline Simulation</option></select>
+        </div>
+      </div>
+    </details>
+
+    <div class="row" style="margin-top:14px; justify-content:space-between;">
+      <a class="hint" id="v2LegacyLink" href="#" style="text-decoration:underline;">Prefer manual 2-device room?</a>
+      <button type="button" class="pill primary" id="v2StartBtn">Negotiate for Me →</button>
+    </div>
+    <p class="error" id="v2BriefErr"></p>
   </dialog>
 
   <dialog id="artifactsDialog" style="max-width: 780px; width: 95vw;">

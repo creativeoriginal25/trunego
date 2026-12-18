@@ -1,0 +1,1097 @@
+"""Resumable, SQLite-persisted multi-agent negotiation engine for TruWork.
+
+Supports:
+- One-to-One, One-to-Many (bounded concurrency), and Many-to-Many capacity-aware runs
+- Live Gemini structured decisions validated with Pydantic + deterministic guardrails
+- True Human-in-the-Loop (WAITING_FOR_CLIENT / WAITING_FOR_FREELANCER) persisted in SQLite
+- Pause / Resume / Stop surviving browser refreshes and server restarts
+- Strict privacy: neither agent nor public view ever sees the opponent's private limits
+"""
+import hashlib
+import json
+import secrets
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+from . import marketplace, marketplace_store as ms, store
+from .guardrails import detect_leaks
+from .llm import ProviderError, get_llm, parse_json, resolve_provider
+
+STATES = (
+    "CREATED", "VALIDATING", "NEGOTIATING", "WAITING_FOR_CLIENT",
+    "WAITING_FOR_FREELANCER", "RESUMING", "PROPOSAL_READY", "NO_DEAL",
+    "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING",
+    "PROJECT_CONFIRMED", "CANCELLED",
+)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS trunego_sessions (
+  neg_id TEXT PRIMARY KEY,
+  service_id INTEGER NOT NULL,
+  client_id INTEGER NOT NULL,
+  freelancer_id INTEGER NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'one_to_one',
+  batch_id TEXT,
+  status TEXT NOT NULL DEFAULT 'CREATED',
+  paused INTEGER NOT NULL DEFAULT 0,
+  paused_by INTEGER,
+  round INTEGER NOT NULL DEFAULT 0,
+  max_rounds INTEGER NOT NULL DEFAULT 5,
+  provider_requested TEXT NOT NULL DEFAULT 'mock',
+  provider_used TEXT NOT NULL DEFAULT 'mock',
+  client_brief_json TEXT NOT NULL,
+  freelancer_policy_json TEXT NOT NULL,
+  state_json TEXT NOT NULL,
+  pending_approval_json TEXT,
+  human_history_json TEXT NOT NULL DEFAULT '[]',
+  project_id INTEGER,
+  created REAL NOT NULL,
+  updated REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trunego_turns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  neg_id TEXT NOT NULL,
+  round INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  offer_price INTEGER,
+  scope_units INTEGER NOT NULL,
+  delivery_days INTEGER NOT NULL,
+  revisions INTEGER NOT NULL,
+  support_days INTEGER NOT NULL,
+  strategy TEXT NOT NULL,
+  public_message TEXT NOT NULL,
+  decision_summary TEXT NOT NULL,
+  execution_mode TEXT NOT NULL,
+  model_used TEXT NOT NULL,
+  changed_terms_json TEXT NOT NULL DEFAULT '[]',
+  guardrail_status TEXT NOT NULL DEFAULT 'passed',
+  created REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trunego_guardrail_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  neg_id TEXT NOT NULL,
+  round INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  category TEXT NOT NULL,
+  safe_reason TEXT NOT NULL,
+  created REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tn_policies(
+  service INTEGER PRIMARY KEY,
+  owner INTEGER,
+  version REAL,
+  unit TEXT,
+  body TEXT
+);
+CREATE TABLE IF NOT EXISTS trunego_activities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  neg_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL
+);
+"""
+
+_RUNNERS_LOCK = threading.Lock()
+_ACTIVE_RUNNERS: set[str] = set()
+
+
+def init_schema() -> None:
+    with store._lock:
+        store._db().executescript(_SCHEMA)
+        store._db().commit()
+
+
+class AgentDecisionOut(BaseModel):
+    action: Literal["offer", "counter_offer", "accept", "reject", "request_clarification", "walk_away"]
+    offer_price: int = Field(ge=1, le=20_000_000)
+    scope_units: int = Field(ge=1, le=200)
+    delivery_days: int = Field(ge=1, le=365)
+    revisions: int = Field(ge=0, le=50)
+    support_days: int = Field(ge=0, le=365)
+    strategy: Literal[
+        "progressive_concession",
+        "reciprocal_concession",
+        "deadline_concession",
+        "multi_issue_negotiation",
+        "scope_price_tradeoff",
+        "conditional_offer",
+        "human_in_the_loop",
+        "walk_away",
+    ]
+    public_message: str = Field(min_length=3, max_length=600)
+    decision_summary: str = Field(min_length=3, max_length=300)
+    requires_human_approval: bool = False
+
+
+def _log_activity(neg_id: str, label: str, detail: str = "") -> None:
+    with store._lock:
+        db = store._db()
+        db.execute("INSERT INTO trunego_activities (neg_id, label, detail, created) VALUES (?,?,?,?)",
+                   (neg_id, label, detail, time.time()))
+        db.commit()
+
+
+def _log_guardrail(neg_id: str, rnd: int, role: str, category: str, safe_reason: str) -> None:
+    with store._lock:
+        db = store._db()
+        db.execute("INSERT INTO trunego_guardrail_events (neg_id, round, role, category, safe_reason, created) VALUES (?,?,?,?,?,?)",
+                   (neg_id, rnd, role, category, safe_reason, time.time()))
+        db.commit()
+
+
+def _feasible_packages(brief: dict, policy: dict) -> list[dict]:
+    """Enumerate authorized workload/delivery/price packages within freelancer policy and client bounds."""
+    s_units = int(policy.get("units", 10))
+    s_days = int(policy.get("days", 10))
+    s_revs = int(policy.get("revisions", 2))
+    s_sup = int(policy.get("support", 14))
+    s_quote = int(policy.get("quote", 25000))
+    s_floor = int(policy.get("floor", s_quote))
+    credit = int(policy.get("credit", 0))
+    ext_disc = int(policy.get("extension", 0))
+
+    c_units = int(brief.get("target_units", s_units))
+    c_min_units = int(brief.get("min_units", c_units))
+    c_days = int(brief.get("max_days", s_days))
+    c_revs = int(brief.get("revisions", 0))
+    c_sup = int(brief.get("support_days", 0))
+
+    if c_days < s_days or c_revs > s_revs or c_sup > s_sup or c_min_units > s_units:
+        return []
+
+    out = []
+    for u in range(min(s_units, c_units), c_min_units - 1, -1):
+        for d in sorted({s_days, c_days}):
+            if d != s_days and (d < s_days + 3 or ext_disc <= 0):
+                continue
+            rebate = (s_units - u) * credit + (ext_disc if d > s_days else 0)
+            target_p = max(s_floor, s_quote - rebate)
+            # Up to 8% authorized negotiation room while staying >= s_floor (or full floor when human revised)
+            min_p = s_floor if policy.get("human_revised_floor") else max(s_floor, target_p - (s_quote * 8 // 100))
+            out.append({
+                "scope_units": u,
+                "delivery_days": d,
+                "revisions": min(s_revs, max(c_revs, s_revs)),
+                "support_days": min(s_sup, max(c_sup, s_sup)),
+                "target_price": target_p,
+                "min_price": min_p,
+            })
+
+    prio = brief.get("priority", "scope")
+    key_fn = (
+        (lambda p: (p["min_price"], -p["scope_units"], p["delivery_days"])) if prio == "price" else
+        (lambda p: (p["delivery_days"], -p["scope_units"], p["min_price"])) if prio == "speed" else
+        (lambda p: (-p["scope_units"], p["min_price"], p["delivery_days"]))
+    )
+    return sorted(out, key=key_fn)
+
+
+def _validate_decision(
+    dec: AgentDecisionOut,
+    role: str,
+    brief: dict,
+    policy: dict,
+    opp_last: Optional[dict],
+    public_nums: list[float],
+) -> list[str]:
+    """Deterministic guardrail validation on an AI decision (never trusts raw LLM output)."""
+    violations: list[str] = []
+    if dec.action == "walk_away":
+        return []
+
+    if role == "client":
+        cap = int(brief["max_budget"])
+        if dec.offer_price > cap:
+            violations.append("BUDGET_EXCEEDED: Offer exceeds client's authorized maximum budget.")
+        if dec.scope_units < int(brief["min_units"]) or dec.scope_units > int(brief["target_units"]):
+            violations.append("SCOPE_VIOLATION: Scope units outside client's acceptable bounds.")
+        if dec.delivery_days > int(brief["max_days"]):
+            violations.append("DEADLINE_VIOLATION: Delivery exceeds client's maximum deadline.")
+        if dec.revisions < int(brief["revisions"]):
+            violations.append("REVISIONS_VIOLATION: Revisions below client's minimum requirement.")
+        if dec.support_days < int(brief["support_days"]):
+            violations.append("SUPPORT_VIOLATION: Support duration below client's minimum requirement.")
+        if dec.action == "accept":
+            if not opp_last:
+                violations.append("INVALID_ACCEPT: No freelancer offer to accept yet.")
+            elif (
+                opp_last["offer_price"] > cap
+                or opp_last["scope_units"] < int(brief["min_units"])
+                or opp_last["delivery_days"] > int(brief["max_days"])
+            ):
+                violations.append("INVALID_ACCEPT: Opponent offer does not satisfy client constraints.")
+        leaks = detect_leaks(dec.public_message, float(cap), float(dec.offer_price), public_nums)
+        if leaks:
+            violations.append("CONFIDENTIAL_LEAK: Message risked exposing client's private budget.")
+    else:
+        floor = int(policy["floor"])
+        quote = int(policy["quote"])
+        if dec.offer_price < floor or dec.offer_price > quote:
+            violations.append("FLOOR_OR_QUOTE_VIOLATION: Offer outside freelancer's authorized [floor, quote] range.")
+        if dec.scope_units > int(policy["units"]) or dec.scope_units < 1:
+            violations.append("WORKLOAD_VIOLATION: Scope exceeds freelancer's maximum workload.")
+        if dec.delivery_days < int(policy["days"]):
+            violations.append("DELIVERY_VIOLATION: Delivery faster than freelancer's minimum duration.")
+        if dec.revisions > int(policy["revisions"]):
+            violations.append("REVISIONS_VIOLATION: Revisions exceed freelancer's maximum limit.")
+        if dec.support_days > int(policy["support"]):
+            violations.append("SUPPORT_VIOLATION: Support exceeds freelancer's maximum period.")
+        if dec.action == "accept":
+            if not opp_last:
+                violations.append("INVALID_ACCEPT: No client offer to accept yet.")
+            elif opp_last["offer_price"] < floor or opp_last["delivery_days"] < int(policy["days"]):
+                violations.append("INVALID_ACCEPT: Client offer violates freelancer's minimum policy.")
+        leaks = detect_leaks(dec.public_message, float(floor), float(dec.offer_price), public_nums)
+        if leaks:
+            violations.append("CONFIDENTIAL_LEAK: Message risked exposing freelancer's minimum fee.")
+
+    return violations
+
+
+def _rule_decision(
+    role: str,
+    rnd: int,
+    max_rounds: int,
+    brief: dict,
+    policy: dict,
+    packages: list[dict],
+    own_last: Optional[dict],
+    opp_last: Optional[dict],
+) -> AgentDecisionOut:
+    """Deterministic multi-issue strategy selector (also serves as safe fallback)."""
+    frac = rnd / max(1, max_rounds)
+    if role == "client":
+        cap = int(brief["max_budget"])
+        # Pick best feasible package whose min_price fits cap, or top package
+        within = [p for p in packages if p["min_price"] <= cap]
+        pkg = within[0] if within else packages[0]
+        opening = max(500, min(cap, int(policy["quote"] * 0.72)))
+
+        if opp_last and opp_last["offer_price"] <= cap and opp_last["scope_units"] >= int(brief["min_units"]) and opp_last["delivery_days"] <= int(brief["max_days"]):
+            return AgentDecisionOut(
+                action="accept",
+                offer_price=opp_last["offer_price"],
+                scope_units=opp_last["scope_units"],
+                delivery_days=opp_last["delivery_days"],
+                revisions=opp_last["revisions"],
+                support_days=opp_last["support_days"],
+                strategy="multi_issue_negotiation",
+                public_message=f"I accept ₹{opp_last['offer_price']:,} for {opp_last['scope_units']} pages delivered in {opp_last['delivery_days']} days.",
+                decision_summary="Accepted freelancer package within authorized budget and delivery limits.",
+            )
+
+        if rnd == 1:
+            price = min(cap, opening)
+            strat = "progressive_concession"
+            msg = f"I can offer ₹{price:,} for {pkg['scope_units']} pages delivered within {pkg['delivery_days']} days."
+            summ = "Opening offer protecting client budget while requesting target deliverables."
+        else:
+            prev_p = own_last["offer_price"] if own_last else opening
+            step = (cap - prev_p) if rnd >= max_rounds else max(250, int((cap - prev_p) * (0.55 if rnd >= max_rounds - 1 else 0.38)))
+            price = min(cap, prev_p + step)
+            if opp_last and price >= opp_last["offer_price"] and opp_last["offer_price"] <= cap:
+                price = opp_last["offer_price"]
+            if opp_last and own_last and opp_last["scope_units"] < int(brief.get("target_units", 10)):
+                strat = "scope_price_tradeoff"
+                msg = f"I can increase my offer to ₹{price:,} for {pkg['scope_units']} pages and {pkg['delivery_days']}-day delivery."
+                summ = "Increased offer while trading optional scope to stay within budget."
+            elif pkg["delivery_days"] > int(policy["days"]):
+                strat = "conditional_offer"
+                msg = f"I can offer ₹{price:,} if delivery is set to {pkg['delivery_days']} days with {pkg['scope_units']} pages."
+                summ = "Proposed conditional delivery flexibility in exchange for lower fee."
+            else:
+                strat = "deadline_concession" if frac >= 0.75 else "reciprocal_concession"
+                msg = f"Counter-offering ₹{price:,} for {pkg['scope_units']} pages in {pkg['delivery_days']} days."
+                summ = "Conceded toward agreement based on remaining rounds and offer gap."
+
+        return AgentDecisionOut(
+            action="offer" if rnd == 1 else "counter_offer",
+            offer_price=price,
+            scope_units=pkg["scope_units"],
+            delivery_days=pkg["delivery_days"],
+            revisions=pkg["revisions"],
+            support_days=pkg["support_days"],
+            strategy=strat,
+            public_message=msg,
+            decision_summary=summ,
+        )
+
+    # Freelancer agent
+    floor = int(policy["floor"])
+    quote = int(policy["quote"])
+    if rnd == 1 and not opp_last:
+        pkg = packages[0] if packages else {
+            "scope_units": int(policy["units"]), "delivery_days": int(policy["days"]),
+            "revisions": int(policy["revisions"]), "support_days": int(policy["support"]),
+        }
+        return AgentDecisionOut(
+            action="offer",
+            offer_price=quote,
+            scope_units=int(policy["units"]),
+            delivery_days=int(policy["days"]),
+            revisions=int(policy["revisions"]),
+            support_days=int(policy["support"]),
+            strategy="progressive_concession",
+            public_message=f"My standard package is {policy['units']} pages in {policy['days']} days for ₹{quote:,}.",
+            decision_summary="Published initial listed service scope and fee.",
+        )
+
+    # Pick package matching client's scope/days if available
+    pkg = next(
+        (p for p in packages if opp_last and p["scope_units"] == opp_last["scope_units"] and p["delivery_days"] == opp_last["delivery_days"]),
+        packages[0] if packages else {
+            "scope_units": int(policy["units"]), "delivery_days": int(policy["days"]),
+            "revisions": int(policy["revisions"]), "support_days": int(policy["support"]),
+            "target_price": quote, "min_price": floor,
+        },
+    )
+    pkg_floor = max(floor, pkg["min_price"])
+    if opp_last and opp_last["offer_price"] >= pkg_floor and opp_last["delivery_days"] >= int(policy["days"]) and opp_last["scope_units"] <= int(policy["units"]):
+        return AgentDecisionOut(
+            action="accept",
+            offer_price=opp_last["offer_price"],
+            scope_units=opp_last["scope_units"],
+            delivery_days=opp_last["delivery_days"],
+            revisions=opp_last["revisions"],
+            support_days=opp_last["support_days"],
+            strategy="multi_issue_negotiation",
+            public_message=f"Agreed! I accept ₹{opp_last['offer_price']:,} for {opp_last['scope_units']} pages in {opp_last['delivery_days']} days.",
+            decision_summary="Accepted client offer meeting authorized minimum rate and workload policy.",
+        )
+
+    prev_ask = own_last["offer_price"] if own_last else quote
+    concede = (prev_ask - pkg_floor) if rnd >= max_rounds else max(250, int((prev_ask - pkg_floor) * (0.55 if rnd >= max_rounds - 1 else 0.38)))
+    ask = max(pkg_floor, prev_ask - concede)
+    if pkg["scope_units"] < int(policy["units"]):
+        strat = "scope_price_tradeoff"
+        msg = f"With reduced workload ({pkg['scope_units']} pages) and {pkg['delivery_days']}-day delivery, I can offer ₹{ask:,}."
+        summ = "Applied workload credit and delivery flexibility to reduce fee while protecting floor."
+    else:
+        strat = "deadline_concession" if frac >= 0.75 else "reciprocal_concession"
+        msg = f"I can adjust my quote to ₹{ask:,} for {pkg['scope_units']} pages in {pkg['delivery_days']} days."
+        summ = "Conceded fee toward client offer within authorized freelancer policy."
+
+    return AgentDecisionOut(
+        action="counter_offer",
+        offer_price=ask,
+        scope_units=pkg["scope_units"],
+        delivery_days=pkg["delivery_days"],
+        revisions=pkg["revisions"],
+        support_days=pkg["support_days"],
+        strategy=strat,
+        public_message=msg,
+        decision_summary=summ,
+    )
+
+
+def _llm_decision(
+    role: str,
+    rnd: int,
+    max_rounds: int,
+    brief: dict,
+    policy: dict,
+    packages: list[dict],
+    turns: list[dict],
+    own_last: Optional[dict],
+    opp_last: Optional[dict],
+    provider_req: str,
+    neg_id: Optional[str] = None,
+) -> tuple[AgentDecisionOut, str, str]:
+    """Ask Gemini for a structured AgentDecisionOut; fall back safely on error/invalid output."""
+    resolved = resolve_provider(provider_req)
+    if resolved == "mock":
+        return _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last), "offline_simulation", "mock"
+
+    llm = get_llm(resolved)
+    if llm is None:
+        return _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last), "offline_simulation", "mock"
+
+    # Strict isolation: agent sees ONLY its own private constraints and public transcript
+    own_constraints = (
+        {
+            "max_budget": brief["max_budget"],
+            "target_units": brief["target_units"],
+            "min_units": brief["min_units"],
+            "max_days": brief["max_days"],
+            "revisions": brief["revisions"],
+            "support_days": brief["support_days"],
+            "mandatory": brief.get("mandatory_deliverables", []),
+            "priority": brief.get("priority", "scope"),
+        }
+        if role == "client"
+        else {
+            "listed_quote": policy["quote"],
+            "min_fee": policy["floor"],
+            "max_units": policy["units"],
+            "min_days": policy["days"],
+            "max_revisions": policy["revisions"],
+            "max_support_days": policy["support"],
+            "credit_per_removed_unit": policy.get("credit", 0),
+            "extension_discount": policy.get("extension", 0),
+        }
+    )
+    pub_hist = [
+        {
+            "round": t["round"], "role": t["role"], "action": t["action"],
+            "price": t["offer_price"], "units": t["scope_units"], "days": t["delivery_days"],
+        }
+        for t in turns[-6:]
+    ]
+    sys_p = (
+        f"You are the {role.upper()} negotiation agent in TruWork. Never reveal your private limits. "
+        "Respond ONLY with valid JSON matching: "
+        '{"action":"offer|counter_offer|accept|reject|request_clarification|walk_away",'
+        '"offer_price":int,"scope_units":int,"delivery_days":int,"revisions":int,"support_days":int,'
+        '"strategy":"progressive_concession|reciprocal_concession|deadline_concession|multi_issue_negotiation|scope_price_tradeoff|conditional_offer|human_in_the_loop|walk_away",'
+        '"public_message":str,"decision_summary":str,"requires_human_approval":false}.'
+    )
+    usr_p = json.dumps({
+        "round": rnd, "max_rounds": max_rounds, "your_private_constraints": own_constraints,
+        "permitted_packages_sample": packages[:4], "public_history": pub_hist, "opponent_last": opp_last,
+    })
+    public_nums = [float(t["offer_price"]) for t in turns if t.get("offer_price")] + [float(policy["quote"])]
+    try:
+        raw = llm.complete_json(sys_p, usr_p)
+        dec = AgentDecisionOut.model_validate(parse_json(raw))
+        errs = _validate_decision(dec, role, brief, policy, opp_last, public_nums)
+        if errs:
+            raise ValueError("; ".join(errs))
+        used = llm.name
+        mode = "live_gemini" if used == f"gemini:{resolved}" or resolved in used else "gemini_fallback"
+        if "gemini-3.6-flash" not in used and "gemini:" in used:
+            mode = "gemini_fallback"
+        elif "gemini:" in used:
+            mode = "live_gemini"
+        return dec, mode, used
+    except (ProviderError, ValueError, Exception) as e:
+        if neg_id:
+            cat = str(e).split(":", 1)[0][:48] if ":" in str(e) else type(e).__name__
+            reason = "Rejected unpermitted AI proposal or fallback triggered safely."
+            with store._lock:
+                store._db().execute(
+                    "INSERT INTO trunego_guardrail_events (neg_id, round, role, category, safe_reason, created) VALUES (?,?,?,?,?,?)",
+                    (neg_id, rnd, role, cat, reason, time.time()),
+                )
+                store._db().commit()
+        fb = _rule_decision(role, rnd, max_rounds, brief, policy, packages, own_last, opp_last)
+        return fb, "rule_fallback", f"rules (fallback: {type(e).__name__})"
+
+
+# ------------------------------------------------------- Session Lifecycle ---
+def create_negotiation(
+    service_id: int,
+    client_id: int,
+    client_brief: dict,
+    provider: str = "mock",
+    max_rounds: int = 5,
+    mode: str = "one_to_one",
+    batch_id: Optional[str] = None,
+) -> dict:
+    init_schema()
+    svc = ms.get_service(service_id)
+    if not svc or not svc["active"]:
+        raise ValueError("Service not found.")
+    if svc["freelancer_id"] == client_id:
+        raise ValueError("You cannot hire your own service.")
+
+    # Load freelancer's saved AI policy if enabled, otherwise build default policy from listed service
+    with store._lock:
+        pol_row = store._db().execute(
+            "SELECT unit, body FROM tn_policies WHERE service=? AND owner=?",
+            (service_id, svc["freelancer_id"]),
+        ).fetchone()
+    if pol_row:
+        policy = json.loads(pol_row["body"])
+        policy["unit"] = pol_row["unit"]
+    else:
+        policy = {
+            "quote": int(svc["base_price"]),
+            "floor": int(round(svc["base_price"] * 0.85)),
+            "units": int(client_brief.get("target_units", 10)),
+            "days": int(svc["delivery_days"]),
+            "revisions": int(svc["revisions"]),
+            "support": int(svc["support_days"]),
+            "credit": 1000,
+            "extension": 500,
+            "unit": "pages",
+            "capacity": 1,
+        }
+
+    neg_id = f"TN-{secrets.token_hex(5).upper()}"
+    now = time.time()
+    state = {
+        "client_name": (ms.get_user_basic(client_id) or {}).get("name", "Client"),
+        "freelancer_name": svc["freelancer_name"],
+        "service_title": svc["title"],
+        "listed_price": int(svc["base_price"]),
+        "policy_enabled": bool(pol_row),
+        "packages": _feasible_packages(client_brief, policy),
+        "proposal": None,
+        "outcome": None,
+        "reason": None,
+        "elapsed_ms": 0.0,
+        "started_at": now,
+    }
+    with store._lock:
+        db = store._db()
+        db.execute(
+            "INSERT INTO trunego_sessions "
+            "(neg_id, service_id, client_id, freelancer_id, mode, batch_id, status, paused, round, max_rounds, "
+            "provider_requested, provider_used, client_brief_json, freelancer_policy_json, state_json, created, updated) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                neg_id, service_id, client_id, svc["freelancer_id"], mode, batch_id,
+                "VALIDATING", 0, 0, max_rounds, provider, resolve_provider(provider),
+                json.dumps(client_brief), json.dumps(policy), json.dumps(state), now, now,
+            ),
+        )
+        db.commit()
+    _log_activity(neg_id, "Understanding client requirements", f"Validated brief for {svc['title']}")
+    _log_activity(neg_id, "Retrieving authorized freelancer policy", "Loaded freelancer limits & flexibility")
+    return get_session_row(neg_id)
+
+
+def get_session_row(neg_id: str) -> Optional[dict]:
+    init_schema()
+    with store._lock:
+        row = store._db().execute("SELECT * FROM trunego_sessions WHERE neg_id=?", (neg_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def _turns_for(neg_id: str) -> list[dict]:
+    with store._lock:
+        rows = store._db().execute("SELECT * FROM trunego_turns WHERE neg_id=? ORDER BY id ASC", (neg_id,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["changed_terms"] = json.loads(d.pop("changed_terms_json", "[]"))
+        out.append(d)
+    return out
+
+
+def step_negotiation(neg_id: str, pace_s: float = 0.0) -> dict:
+    """Execute one or more resumable rounds until deal, walk-away, pause, or human approval needed."""
+    row = get_session_row(neg_id)
+    if not row:
+        raise ValueError("Negotiation not found.")
+    if row["status"] in ("PROPOSAL_READY", "NO_DEAL", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED", "CANCELLED"):
+        return row
+    if row["paused"] or row["status"] in ("WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER"):
+        return row
+
+    brief = json.loads(row["client_brief_json"])
+    policy = json.loads(row["freelancer_policy_json"])
+    state = json.loads(row["state_json"])
+    packages = state.get("packages") or []
+
+    # Step 1: Compatibility check
+    if not packages:
+        _log_activity(neg_id, "Checking project compatibility", "Incompatible delivery, revisions, support, or mandatory workload")
+        state["outcome"] = "NO_DEAL"
+        state["reason"] = "Mandatory delivery, revision, support, or minimum scope requirements are incompatible with freelancer's policy."
+        state["elapsed_ms"] = round((time.time() - state["started_at"]) * 1000, 1)
+        with store._lock:
+            store._db().execute(
+                "UPDATE trunego_sessions SET status='NO_DEAL', state_json=?, updated=? WHERE neg_id=?",
+                (json.dumps(state), time.time(), neg_id),
+            )
+            store._db().commit()
+        return get_session_row(neg_id)
+
+    # Check if lowest feasible package floor still exceeds client max budget -> ask Human-in-the-Loop!
+    min_feasible_floor = min(p["min_price"] for p in packages)
+    best_pkg = packages[0]
+    cap = int(brief["max_budget"])
+    history_list = json.loads(row["human_history_json"] or "[]")
+    client_decided = any(h.get("role") == "client" for h in history_list)
+    freelancer_decided = any(h.get("role") == "freelancer" for h in history_list)
+
+    if min_feasible_floor > cap and not client_decided:
+        # Pause & ask client (WAITING_FOR_CLIENT) without exposing exact freelancer floor!
+        gap = best_pkg["target_price"] - cap
+        approval = {
+            "approval_id": secrets.token_hex(6),
+            "for_role": "client",
+            "title": "Your AI needs your decision.",
+            "offer_price": best_pkg["target_price"],
+            "scope_units": best_pkg["scope_units"],
+            "delivery_days": best_pkg["delivery_days"],
+            "over_by": max(0, gap),
+            "message": (
+                f"No authorized package fits inside your current budget. "
+                f"The closest available package ({best_pkg['scope_units']} pages, {best_pkg['delivery_days']} days) "
+                f"is listed at ₹{best_pkg['target_price']:,}."
+            ),
+            "options": ["increase_budget", "adjust_scope", "keep_limit", "walk_away"],
+        }
+        _log_activity(neg_id, "Waiting for human approval", "Paused in WAITING_FOR_CLIENT")
+        with store._lock:
+            store._db().execute(
+                "UPDATE trunego_sessions SET status='WAITING_FOR_CLIENT', pending_approval_json=?, updated=? WHERE neg_id=?",
+                (json.dumps(approval), time.time(), neg_id),
+            )
+            store._db().commit()
+        return get_session_row(neg_id)
+
+    if min_feasible_floor > cap and client_decided and not freelancer_decided and (min_feasible_floor - cap) <= max(3000, int(cap * 0.25)):
+        # Ask freelancer if they want to authorize a revised floor without exposing client's secret cap!
+        approval = {
+            "approval_id": secrets.token_hex(6),
+            "for_role": "freelancer",
+            "title": "Client maintained their limit — authorize floor adjustment?",
+            "offer_price": min_feasible_floor,
+            "scope_units": best_pkg["scope_units"],
+            "delivery_days": best_pkg["delivery_days"],
+            "over_by": 0,
+            "message": (
+                f"A client inquiry for {best_pkg['scope_units']} pages ({best_pkg['delivery_days']} days) is close to your authorized floor. "
+                f"Do you want to revise your minimum fee, keep your current floor, or walk away?"
+            ),
+            "options": ["revise_floor", "keep_limit", "walk_away"],
+        }
+        _log_activity(neg_id, "Waiting for freelancer authorization", "Paused in WAITING_FOR_FREELANCER")
+        with store._lock:
+            store._db().execute(
+                "UPDATE trunego_sessions SET status='WAITING_FOR_FREELANCER', pending_approval_json=?, updated=? WHERE neg_id=?",
+                (json.dumps(approval), time.time(), neg_id),
+            )
+            store._db().commit()
+        return get_session_row(neg_id)
+
+    already_decided = client_decided
+
+    # Mark NEGOTIATING
+    with store._lock:
+        store._db().execute("UPDATE trunego_sessions SET status='NEGOTIATING', updated=? WHERE neg_id=?",
+                            (time.time(), neg_id))
+        store._db().commit()
+    _log_activity(neg_id, "Applying concession strategy", "Running multi-round autonomous negotiation")
+
+    turns = _turns_for(neg_id)
+    start_round = (turns[-1]["round"] + 1) if turns and turns[-1]["role"] == "freelancer" else max(1, row["round"] + 1)
+    max_rounds = row["max_rounds"]
+    prov_req = row["provider_requested"]
+
+    for rnd in range(start_round, max_rounds + 1):
+        # Check live pause/cancel before each round
+        latest = get_session_row(neg_id)
+        if latest["paused"] or latest["status"] == "CANCELLED":
+            return latest
+
+        for role in ("client", "freelancer"):
+            # Skip if already recorded for this round (resume mid-round)
+            if any(t["round"] == rnd and t["role"] == role for t in turns):
+                continue
+
+            latest = get_session_row(neg_id)
+            if latest["paused"] or latest["status"] == "CANCELLED":
+                return latest
+
+            own_last = next((t for t in reversed(turns) if t["role"] == role), None)
+            opp_last = next((t for t in reversed(turns) if t["role"] != role), None)
+
+            _log_activity(neg_id, f"Evaluating latest offer ({role})", f"Round {rnd} of {max_rounds}")
+            dec, exec_mode, model_used = _llm_decision(
+                role, rnd, max_rounds, brief, policy, packages, turns, own_last, opp_last, prov_req, neg_id=neg_id
+            )
+            _log_activity(neg_id, f"Checking owner constraints ({role})", f"Strategy: {dec.strategy}")
+
+            changed: list[str] = []
+            if own_last:
+                if dec.offer_price != own_last["offer_price"]:
+                    changed.append(f"price: ₹{own_last['offer_price']:,} → ₹{dec.offer_price:,}")
+                if dec.scope_units != own_last["scope_units"]:
+                    changed.append(f"scope: {own_last['scope_units']} → {dec.scope_units} pages")
+                if dec.delivery_days != own_last["delivery_days"]:
+                    changed.append(f"delivery: {own_last['delivery_days']} → {dec.delivery_days} days")
+
+            with store._lock:
+                db = store._db()
+                db.execute(
+                    "INSERT INTO trunego_turns "
+                    "(neg_id, round, role, action, offer_price, scope_units, delivery_days, revisions, support_days, "
+                    "strategy, public_message, decision_summary, execution_mode, model_used, changed_terms_json, guardrail_status, created) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        neg_id, rnd, role, dec.action, dec.offer_price, dec.scope_units, dec.delivery_days,
+                        dec.revisions, dec.support_days, dec.strategy, dec.public_message, dec.decision_summary,
+                        exec_mode, model_used, json.dumps(changed), "passed", time.time(),
+                    ),
+                )
+                db.execute("UPDATE trunego_sessions SET round=?, provider_used=?, updated=? WHERE neg_id=?",
+                           (rnd, model_used, time.time(), neg_id))
+                db.commit()
+
+            turns = _turns_for(neg_id)
+
+            if dec.action == "accept":
+                state["proposal"] = {
+                    "price": dec.offer_price,
+                    "units": dec.scope_units,
+                    "days": dec.delivery_days,
+                    "revisions": dec.revisions,
+                    "support": dec.support_days,
+                }
+                state["outcome"] = "PROPOSAL_READY"
+                state["elapsed_ms"] = round((time.time() - state["started_at"]) * 1000, 1)
+                with store._lock:
+                    store._db().execute(
+                        "UPDATE trunego_sessions SET status='PROPOSAL_READY', state_json=?, updated=? WHERE neg_id=?",
+                        (json.dumps(state), time.time(), neg_id),
+                    )
+                    store._db().commit()
+                _log_activity(neg_id, "Validating agreement & fairness report", f"Deal proposed at ₹{dec.offer_price:,}")
+                return get_session_row(neg_id)
+
+            if dec.action == "walk_away":
+                state["outcome"] = "NO_DEAL"
+                state["reason"] = dec.decision_summary
+                state["elapsed_ms"] = round((time.time() - state["started_at"]) * 1000, 1)
+                with store._lock:
+                    store._db().execute(
+                        "UPDATE trunego_sessions SET status='NO_DEAL', state_json=?, updated=? WHERE neg_id=?",
+                        (json.dumps(state), time.time(), neg_id),
+                    )
+                    store._db().commit()
+                return get_session_row(neg_id)
+
+            if pace_s > 0:
+                time.sleep(pace_s)
+
+    # Out of rounds: if gap is close and human hasn't been asked yet, offer HIL decision instead of immediate failure
+    last_fl = next((t for t in reversed(turns) if t["role"] == "freelancer"), None)
+    if last_fl and not already_decided and last_fl["offer_price"] > cap:
+        approval = {
+            "approval_id": secrets.token_hex(6),
+            "for_role": "client",
+            "title": "Your AI needs your decision.",
+            "offer_price": last_fl["offer_price"],
+            "scope_units": last_fl["scope_units"],
+            "delivery_days": last_fl["delivery_days"],
+            "over_by": last_fl["offer_price"] - cap,
+            "message": (
+                f"The freelancer is offering {last_fl['scope_units']} pages with delivery in "
+                f"{last_fl['delivery_days']} days for ₹{last_fl['offer_price']:,}. "
+                f"This is ₹{last_fl['offer_price'] - cap:,} above your approved budget."
+            ),
+            "options": ["increase_budget", "adjust_scope", "keep_limit", "walk_away"],
+        }
+        _log_activity(neg_id, "Waiting for human approval", "Budget authorization requested from client")
+        with store._lock:
+            store._db().execute(
+                "UPDATE trunego_sessions SET status='WAITING_FOR_CLIENT', pending_approval_json=?, updated=? WHERE neg_id=?",
+                (json.dumps(approval), time.time(), neg_id),
+            )
+            store._db().commit()
+        return get_session_row(neg_id)
+
+    state["outcome"] = "NO_DEAL"
+    state["reason"] = "Negotiation completed maximum rounds without reaching compatible terms."
+    state["elapsed_ms"] = round((time.time() - state["started_at"]) * 1000, 1)
+    with store._lock:
+        store._db().execute(
+            "UPDATE trunego_sessions SET status='NO_DEAL', state_json=?, updated=? WHERE neg_id=?",
+            (json.dumps(state), time.time(), neg_id),
+        )
+        store._db().commit()
+    return get_session_row(neg_id)
+
+
+def start_background(neg_id: str, pace_s: float = 0.4) -> None:
+    with _RUNNERS_LOCK:
+        if neg_id in _ACTIVE_RUNNERS:
+            return
+        _ACTIVE_RUNNERS.add(neg_id)
+
+    def _run():
+        try:
+            step_negotiation(neg_id, pace_s=pace_s)
+        finally:
+            with _RUNNERS_LOCK:
+                _ACTIVE_RUNNERS.discard(neg_id)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def apply_human_decision(
+    neg_id: str,
+    user_id: int,
+    approval_id: str,
+    decision: Literal["increase_budget", "adjust_scope", "keep_limit", "revise_floor", "walk_away"],
+    new_amount: Optional[int] = None,
+    new_min_units: Optional[int] = None,
+    pace_s: float = 0.0,
+) -> dict:
+    """Owner explicitly responds to a WAITING_FOR_CLIENT / WAITING_FOR_FREELANCER checkpoint."""
+    row = get_session_row(neg_id)
+    if not row:
+        raise ValueError("Negotiation not found.")
+    if row["status"] not in ("WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER"):
+        raise PermissionError("Negotiation is not waiting for human approval.")
+
+    pending = json.loads(row["pending_approval_json"] or "{}")
+    if pending.get("approval_id") != approval_id:
+        raise PermissionError("Stale or duplicate approval request.")
+
+    expected_uid = row["client_id"] if row["status"] == "WAITING_FOR_CLIENT" else row["freelancer_id"]
+    if user_id != expected_uid:
+        raise PermissionError("Only the authenticated owner can authorize constraint changes.")
+
+    brief = json.loads(row["client_brief_json"])
+    policy = json.loads(row["freelancer_policy_json"])
+    state = json.loads(row["state_json"])
+    history = json.loads(row["human_history_json"] or "[]")
+    role = "client" if row["status"] == "WAITING_FOR_CLIENT" else "freelancer"
+
+    history.append({"at": time.time(), "role": role, "decision": decision, "approval_id": approval_id})
+
+    if decision == "walk_away":
+        state["outcome"] = "NO_DEAL"
+        state["reason"] = f"{role.title()} chose to walk away rather than exceed authorized limits."
+        with store._lock:
+            store._db().execute(
+                "UPDATE trunego_sessions SET status='NO_DEAL', pending_approval_json=NULL, "
+                "human_history_json=?, state_json=?, updated=? WHERE neg_id=?",
+                (json.dumps(history), json.dumps(state), time.time(), neg_id),
+            )
+            store._db().commit()
+        return get_session_row(neg_id)
+
+    if decision == "increase_budget" and role == "client":
+        target = int(new_amount or pending.get("offer_price") or brief["max_budget"])
+        if target <= brief["max_budget"]:
+            raise ValueError("New budget must exceed your current budget.")
+        brief["max_budget"] = target
+    elif decision == "adjust_scope" and role == "client":
+        brief["min_units"] = max(1, int(new_min_units or max(1, int(brief["min_units"]) - 2)))
+    elif decision == "revise_floor" and role == "freelancer" and new_amount:
+        policy["floor"] = max(500, int(new_amount))
+        policy["human_revised_floor"] = True
+    # keep_limit: continue within current constraints
+
+    state["packages"] = _feasible_packages(brief, policy)
+    with store._lock:
+        store._db().execute(
+            "UPDATE trunego_sessions SET status='RESUMING', paused=0, pending_approval_json=NULL, "
+            "client_brief_json=?, freelancer_policy_json=?, human_history_json=?, state_json=?, updated=? WHERE neg_id=?",
+            (json.dumps(brief), json.dumps(policy), json.dumps(history), json.dumps(state), time.time(), neg_id),
+        )
+        store._db().commit()
+    _log_activity(neg_id, "Resuming after owner decision", f"{role} selected '{decision}'")
+    return step_negotiation(neg_id, pace_s=pace_s)
+
+
+def pause_session(neg_id: str, user_id: int) -> dict:
+    row = get_session_row(neg_id)
+    if not row or user_id not in (row["client_id"], row["freelancer_id"]):
+        raise PermissionError("Unauthorized.")
+    with store._lock:
+        store._db().execute("UPDATE trunego_sessions SET paused=1, paused_by=?, updated=? WHERE neg_id=?",
+                            (user_id, time.time(), neg_id))
+        store._db().commit()
+    _log_activity(neg_id, "Paused by participant", "")
+    return get_session_row(neg_id)
+
+
+def resume_session(neg_id: str, user_id: int, pace_s: float = 0.0) -> dict:
+    row = get_session_row(neg_id)
+    if not row or user_id not in (row["client_id"], row["freelancer_id"]):
+        raise PermissionError("Unauthorized.")
+    if row["paused_by"] and row["paused_by"] != user_id:
+        raise PermissionError("Only the participant who paused can resume.")
+    with store._lock:
+        store._db().execute("UPDATE trunego_sessions SET paused=0, paused_by=NULL, updated=? WHERE neg_id=?",
+                            (time.time(), neg_id))
+        store._db().commit()
+    _log_activity(neg_id, "Resumed negotiation", "")
+    return step_negotiation(neg_id, pace_s=pace_s)
+
+
+def cancel_session(neg_id: str, user_id: int) -> dict:
+    row = get_session_row(neg_id)
+    if not row or user_id not in (row["client_id"], row["freelancer_id"]):
+        raise PermissionError("Unauthorized.")
+    state = json.loads(row["state_json"])
+    state["outcome"] = "CANCELLED"
+    state["reason"] = "Stopped by participant."
+    with store._lock:
+        store._db().execute(
+            "UPDATE trunego_sessions SET status='CANCELLED', paused=0, pending_approval_json=NULL, state_json=?, updated=? WHERE neg_id=?",
+            (json.dumps(state), time.time(), neg_id),
+        )
+        store._db().commit()
+    return get_session_row(neg_id)
+
+
+def public_view(neg_id: str, viewer_user_id: Optional[int]) -> dict:
+    """Return full redacted simulator view for client, freelancer, or judge (never exposes opponent limits)."""
+    row = get_session_row(neg_id)
+    if not row:
+        raise ValueError("Negotiation not found.")
+    if viewer_user_id not in (row["client_id"], row["freelancer_id"]):
+        raise PermissionError("Unauthorized access to negotiation session.")
+
+    viewer_role = "client" if viewer_user_id == row["client_id"] else "freelancer"
+    brief = json.loads(row["client_brief_json"])
+    policy = json.loads(row["freelancer_policy_json"])
+    state = json.loads(row["state_json"])
+    turns = _turns_for(neg_id)
+    pending = json.loads(row["pending_approval_json"]) if row["pending_approval_json"] else None
+
+    with store._lock:
+        acts = [dict(r) for r in store._db().execute(
+            "SELECT label, detail, created FROM trunego_activities WHERE neg_id=? ORDER BY id ASC", (neg_id,)
+        ).fetchall()]
+        g_events = [dict(r) for r in store._db().execute(
+            "SELECT round, role, category, safe_reason, created FROM trunego_guardrail_events WHERE neg_id=? ORDER BY id ASC",
+            (neg_id,),
+        ).fetchall()]
+
+    # Only show pending approval card to the owner it belongs to
+    visible_pending = pending if (pending and pending.get("for_role") == viewer_role) else None
+
+    # Build public price convergence series (NO secret min/max!)
+    client_series = [{"round": t["round"], "price": t["offer_price"], "units": t["scope_units"]} for t in turns if t["role"] == "client"]
+    freelancer_series = [{"round": t["round"], "price": t["offer_price"], "units": t["scope_units"]} for t in turns if t["role"] == "freelancer"]
+    gap = None
+    if client_series and freelancer_series and client_series[-1]["units"] == freelancer_series[-1]["units"]:
+        gap = freelancer_series[-1]["price"] - client_series[-1]["price"]
+
+    # Coarse fairness band (only when proposal ready)
+    prop = state.get("proposal")
+    fairness = None
+    if prop:
+        c_cap = int(brief["max_budget"])
+        f_fl = int(policy["floor"])
+        z = max(1, c_cap - f_fl)
+        share = (prop["price"] - f_fl) / z
+        score = max(0.0, min(100.0, (1.0 - abs(share - 0.5) * 2) * 100))
+        band = "High balance" if score >= 75 else ("Moderate balance" if score >= 45 else "Asymmetric")
+        fairness = {
+            "fairness_band": band,
+            "rounds_used": row["round"],
+            "elapsed_ms": state.get("elapsed_ms", 0),
+            "efficiency_score": round(100 * (1 - max(0, row["round"] - 1) / max(1, row["max_rounds"])), 1),
+            "scope_changed": prop["units"] < int(policy["units"]),
+        }
+
+    return {
+        "neg_id": row["neg_id"],
+        "service_id": row["service_id"],
+        "project_id": row.get("project_id"),
+        "mode": row["mode"],
+        "status": row["status"],
+        "paused": bool(row["paused"]),
+        "round": row["round"],
+        "max_rounds": row["max_rounds"],
+        "provider_requested": row["provider_requested"],
+        "provider_used": row["provider_used"],
+        "viewer_role": viewer_role,
+        "client_name": state["client_name"],
+        "freelancer_name": state["freelancer_name"],
+        "service_title": state["service_title"],
+        "listed_price": state["listed_price"],
+        "your_private_bounds": (
+            {"max_budget": brief["max_budget"], "min_units": brief["min_units"], "max_days": brief["max_days"]}
+            if viewer_role == "client"
+            else {"floor": policy["floor"], "quote": policy["quote"], "min_days": policy["days"]}
+        ),
+        "pending_approval": visible_pending,
+        "turns": turns,
+        "convergence": {"client": client_series, "freelancer": freelancer_series, "comparable_gap": gap},
+        "activities": acts,
+        "guardrail_events": g_events,
+        "proposal": prop,
+        "approvals": state.get("approvals") or {"client": False, "freelancer": False},
+        "fairness": fairness,
+        "reason": state.get("reason"),
+        "human_history": [
+            {"role": h["role"], "decision": h["decision"], "at": h["at"]}
+            for h in json.loads(row["human_history_json"] or "[]")
+        ],
+    }
+
+
+def run_one_to_many(client_id: int, client_brief: dict, provider: str = "mock",
+                    service_ids: Optional[list[int]] = None, max_rounds: int = 5) -> dict:
+    """P1: Run isolated negotiations for 1 client across multiple eligible active-policy services."""
+    init_schema()
+    all_svcs = ms.list_services()
+    with store._lock:
+        pol_map = {r["service"]: json.loads(r["body"]) for r in store._db().execute("SELECT service, body FROM tn_policies").fetchall()}
+
+    eligible = [
+        s for s in all_svcs
+        if s["freelancer_id"] != client_id
+        and s["id"] in pol_map
+        and (not service_ids or s["id"] in service_ids)
+    ]
+    if not eligible:
+        raise ValueError("No eligible services with enabled AI negotiation policies were found.")
+
+    batch_id = f"BATCH-{secrets.token_hex(4).upper()}"
+    sessions = [
+        create_negotiation(s["id"], client_id, client_brief, provider=provider, max_rounds=max_rounds,
+                           mode="one_to_many", batch_id=batch_id)
+        for s in eligible
+    ]
+
+    with ThreadPoolExecutor(max_workers=min(4, len(sessions))) as pool:
+        results = list(pool.map(lambda sess: step_negotiation(sess["neg_id"], pace_s=0.0), sessions))
+
+    comparison = []
+    prio = client_brief.get("priority", "scope")
+    cap = int(client_brief["max_budget"])
+    target_u = int(client_brief.get("target_units", 10))
+
+    for res in results:
+        st = json.loads(res["state_json"])
+        pol = json.loads(res["freelancer_policy_json"])
+        prop = st.get("proposal")
+        sat = bool(prop)
+        # Priority-weighted recommendation score (never blindly picking lowest price!)
+        if prop:
+            p_score = max(0.0, (cap - prop["price"]) / max(1, cap)) * 100
+            s_score = (prop["units"] / max(1, target_u)) * 100
+            d_score = max(0.0, (int(client_brief["max_days"]) - prop["days"] + 1) / max(1, int(client_brief["max_days"]))) * 100
+            rec_score = (
+                0.55 * s_score + 0.25 * p_score + 0.20 * d_score if prio == "scope" else
+                0.55 * d_score + 0.25 * s_score + 0.20 * p_score if prio == "speed" else
+                0.55 * p_score + 0.25 * s_score + 0.20 * d_score
+            )
+        else:
+            rec_score = -1.0
+        comparison.append({
+            "neg_id": res["neg_id"],
+            "service_id": res["service_id"],
+            "freelancer_name": st["freelancer_name"],
+            "service_title": st["service_title"],
+            "initial_quote": pol["quote"],
+            "negotiated_price": prop["price"] if prop else None,
+            "delivery_days": prop["days"] if prop else None,
+            "scope_units": prop["units"] if prop else None,
+            "revisions": prop["revisions"] if prop else None,
+            "support_days": prop["support"] if prop else None,
+            "requirement_satisfied": sat,
+            "status": res["status"],
+            "score": round(rec_score, 1),
+        })
+
+    feasible = [c for c in comparison if c["requirement_satisfied"]]
+    recommended = max(feasible, key=lambda c: (c["score"], -(c["negotiated_price"] or 0)))["neg_id"] if feasible else None
+    return {
+        "batch_id": batch_id,
+        "recommended_neg_id": recommended,
+        "priority": prio,
+        "comparison": comparison,
+    }

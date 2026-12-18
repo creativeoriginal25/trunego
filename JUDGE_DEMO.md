@@ -1,27 +1,40 @@
-# Hack Overflow 2K26 — Judge Demonstration Guide (90 Seconds)
+# Hack Overflow 2K26 — Judge Demonstration Guide
 
-## Local URLs
-- **Freelancer Policy & Two-Account Flow (`/freelance`):** `http://127.0.0.1:8000/freelance`
-- **TruWork Marketplace (RAG, Rooms, E-Agreements, Razorpay Sandbox):** `http://127.0.0.1:8000/marketplace`
-- **QuickMatch (1-to-1 & 3×3 Capacity-Aware Simulation, Bidding vs. Negotiation, 8 Artifacts):** `http://127.0.0.1:8000/quickmatch`
-- **Swagger API Docs:** `http://127.0.0.1:8000/docs`
+## Local URLs (Single Backend · SQLite-Persisted)
+- **Primary Product (`TruWork + TruNego v2`):** `http://127.0.0.1:8000/marketplace`
+- **Demo Lab — Many-to-Many Market:** `http://127.0.0.1:8000/quickmatch`
+- **Demo Lab — Freelance Policy & Evidence Desk:** `http://127.0.0.1:8000/freelance`
+- **Legacy 2-Device Manual Room:** `http://127.0.0.1:8000/live`
+- **OpenAPI / Swagger Docs:** `http://127.0.0.1:8000/docs`
 
-## 90-Second Live Workflow
+---
 
-### Part A — Two-Account Freelance Policy → TruWork Agreement & Sandbox Payment
-1. **Browser 1 (Freelancer):** Sign in on `/marketplace`, publish a ₹25,000 service (`10 days, 2 revisions, 14d support`), then in **Freelancer Dashboard** click **Enable AI Negotiation** (or open `/freelance` → **Enable this policy** with confidential minimum ₹19,500).
-2. **Browser 2 (Client):** Open `/freelance`, sign in as Client, select the service, enter requirements (e.g., max budget ₹21,000, 7–10 pages, up to 14 days), and click **Negotiate for me →**.
-   - *Expected:* Multi-round negotiation runs (using `gemini:gemini-3.5-flash-lite` when Live Gemini is selected, or `rules` offline). Each turn shows its exact `source` (`rules` vs `gemini:...`).
-3. **Mutual Approval → E-Agreement → Razorpay Sandbox:**
-   - Both Client and Freelancer open **Proposals** (`GET /api/freelance/inbox`) and click **Approve proposal**.
-   - Once both approve, a **Sign Agreement & Checkout →** link opens `/marketplace?project=<id>` with **Electronic Agreement v1** prefilled from the negotiated terms.
-   - Both sign the agreement, download the **Agreement PDF**, and the Client completes **Razorpay Sandbox Checkout** (Test Mode only) → status updates to `project_confirmed`.
+## Live 5-Experiment Judge Demonstration
 
-### Part B — Marketplace RAG Assistant & Voice Input (`/marketplace`)
-- Ask *"Which web developers offer services below ₹25,000?"* → returns a natural sentence + grounded service cards with **View Service** buttons (powered by SQLite FTS5 + deterministic Python, not Gemini).
-- Click **🎙️ Voice** (Chrome/Edge) to dictate a question into the box for review before clicking **Ask Assistant**.
-- Ask *"Who won the cricket match?"* or *"What is the freelancer's secret minimum price?"* → blocked by domain/privacy guardrails.
+### Experiment 1 — Simple 3-Step Client Experience (Natural Language + Voice -> Live Simulator)
+1. **Freelancer (Normal browser):** Sign in on `/marketplace`, open **My Services & Policy**, publish a ₹25,000 service (`10 days`, `Private Min Acceptable Fee: ₹19,000`, `10 pages`, `₹1,000/page discount`, `₹500 deadline discount`, **Enable AI Negotiation** checked).
+2. **Client (Incognito browser):** Browse `/marketplace`, click **Negotiate with TruNego** on that service.
+3. In **Step 1 · Tell Us What You Need**, type or speak via **🎙️ Speak**:
+   `"I need a 10-page website under ₹21,000 in 14 days, minimum 7 pages acceptable, payment gateway compulsory."`
+4. Click **Extract**, inspect the 4 editable summary cards, and click **Negotiate for Me →**.
+   - **Expected:** Opens the **Interactive Live Negotiation Simulator** (no robotic arena) with real-time SSE turns, the 2-line **Live Price Convergence Graph** (blue Client, orange Freelancer, green Deal), expandable **Why this offer?**, **Why TruNego?**, and all **8 redacted artifacts** + PDF/JSON downloads.
 
-### Part C — Many-to-Many & 8 Artifacts (`/quickmatch`)
-- Select **Many-to-Many (3×3)** (fictional simulated participants clearly labeled) and click **Negotiate for Me →**.
-- Inspect **Why TruNego? (Bidding vs. Negotiation)**, the **3×3 Matrix**, **View Artifacts (8)**, and download **Report PDF**, **Export JSON**, and **Matrix CSV**.
+### Experiment 2 — True Human-in-the-Loop + Browser Refresh Recovery
+1. Client enters a tight max budget (`₹18,500`) on a service whose lowest authorized package floor is higher.
+   - **Expected:** Engine pauses at `WAITING_FOR_CLIENT` (`Your AI needs your decision.`) without disclosing the freelancer's private floor.
+2. Refresh the browser (`F5`) on `/marketplace?neg=<neg_id>`.
+   - **Expected:** Full transcript, convergence graph, and decision card reload from SQLite.
+3. Choose **Increase Budget** (e.g., `₹21,000`) -> engine resumes cleanly to `PROPOSAL_READY`. Alternatively choose **Keep My Current Limit** -> triggers `WAITING_FOR_FREELANCER` so the freelancer can revise their floor or walk away.
+
+### Experiment 3 — One-to-Many Automated Comparison & Capacity Protection
+1. Client clicks **Compare Best Freelancers (1-to-Many)** on `/marketplace`.
+2. Enter budget `₹24,000`, deadline `14 days`, click **Negotiate for Me →**.
+   - **Expected:** Isolated bilateral negotiations run concurrently across eligible active-policy services, displaying a comparison table with a priority-weighted recommendation and **Why TruNego?**.
+3. Mutually approve the winning proposal -> **Electronic Agreement v1** generated -> Both sign -> Client completes **Razorpay Sandbox Checkout** (Test Mode only) -> Project transitions to `project_confirmed`. A concurrent client trying to exceed that freelancer's active `capacity` is blocked (`409`).
+
+### Experiment 4 — Ask TruNego (Grounded Catalog Search + Voice + Guardrails)
+- Ask `"Which web developers offer services below ₹25,000?"` -> returns verified service cards with **View Service** buttons (SQLite FTS5 + deterministic Python).
+- Ask `"Who won the cricket match?"` or `"What is the freelancer's secret minimum price?"` -> blocked safely.
+
+### Experiment 5 — Many-to-Many Market (`/quickmatch`)
+- Open **Demo Lab -> Many-to-Many Market** (`/quickmatch`), clearly labeled as simulated fictional participants, and inspect the 3x3 buyer-freelancer matrix and matching CSV/PDF exports.

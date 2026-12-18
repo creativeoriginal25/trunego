@@ -20,8 +20,13 @@ let STATE = {
   categories: [],
   activeCat: "",
   currentProject: null,
+  currentNegId: null,
+  v2BriefServiceId: null,
+  v2BriefMode: "one_to_one",
   pollTimer: null,
   projPollTimer: null,
+  v2EventSource: null,
+  v2PollTimer: null,
   signingUp: false,
   razorpayConfigured: false,
 };
@@ -87,8 +92,9 @@ async function openArtifactsModal(negId) {
 
 function showView(name) {
   stopPolling();
-  ["viewBrowse", "viewService", "viewProject", "viewClientDash", "viewFreelancerDash"].forEach((v) => {
-    $(v).classList.toggle("hidden", v !== name);
+  ["viewBrowse", "viewService", "viewSimulator", "viewOneToMany", "viewNotifications", "viewProject", "viewClientDash", "viewFreelancerDash"].forEach((v) => {
+    const el = $(v);
+    if (el) el.classList.toggle("hidden", v !== name);
   });
   document.querySelectorAll(".nav button[data-view]").forEach((b) => {
     b.classList.toggle("active", ("view" + b.dataset.view[0].toUpperCase() + b.dataset.view.slice(1)) === name);
@@ -104,12 +110,22 @@ function stopPolling() {
     clearInterval(STATE.projPollTimer);
     STATE.projPollTimer = null;
   }
+  if (STATE.v2EventSource) {
+    try { STATE.v2EventSource.close(); } catch { /* ignore */ }
+    STATE.v2EventSource = null;
+  }
+  if (STATE.v2PollTimer) {
+    clearInterval(STATE.v2PollTimer);
+    STATE.v2PollTimer = null;
+  }
 }
 
 function applyRoleUI() {
   const role = STATE.user ? (STATE.profile?.role || "client") : "guest";
   $("navClient").classList.toggle("hidden", role !== "client");
   $("navFreelancer").classList.toggle("hidden", role !== "freelancer");
+  if ($("navNotifs")) $("navNotifs").classList.toggle("hidden", !STATE.user);
+  if ($("heroCompareBtn")) $("heroCompareBtn").classList.toggle("hidden", role === "freelancer");
   $("heroPublish").classList.toggle("hidden", role === "client");
   if (role === "client" && !$("viewFreelancerDash").classList.contains("hidden")) {
     notify("Redirected to Client Dashboard.");
@@ -118,6 +134,14 @@ function applyRoleUI() {
     notify("Redirected to Freelancer Dashboard.");
     loadFreelancerDashboard();
   }
+}
+
+async function refreshNotificationsBadge() {
+  if (!STATE.user || !$("notifCount")) return;
+  try {
+    const data = await api("/api/v2/negotiations");
+    $("notifCount").textContent = String((data.notifications || []).length);
+  } catch { /* ignore */ }
 }
 
 async function refreshMe() {
@@ -131,6 +155,7 @@ async function refreshMe() {
     btn.textContent = "Sign in";
   }
   applyRoleUI();
+  refreshNotificationsBadge();
 }
 
 // ------------------------------------------------------------ Auth Dialog ---
@@ -283,21 +308,460 @@ async function openServiceDetail(serviceId) {
   `;
 }
 
-async function startNegotiation(serviceId) {
+async function startNegotiation(serviceId, mode = "one_to_one") {
   if (!STATE.user) return openAuth(true);
   if (STATE.profile?.role !== "client") {
     alert("Switch your role to Client in Account & Role to initiate a negotiation.");
     return openAuth(false);
   }
-  try {
-    const res = await api(`/api/marketplace/services/${serviceId}/negotiate`, { body: {} });
-    STATE.currentProject = res.project;
-    showView("viewProject");
-    renderProject(res.project);
-    notify(`Negotiation room ${res.room_code} created. Invite the freelancer to join!`);
-  } catch (e) {
-    alert(e.message);
+  STATE.v2BriefServiceId = serviceId;
+  STATE.v2BriefMode = mode;
+  $("v2BriefErr").textContent = "";
+  $("nlBriefStatus").textContent = "";
+  $("v2BriefTitle").textContent = mode === "one_to_many"
+    ? "Step 1 · Compare Best Freelancers (1-to-Many)"
+    : "Step 1 · Tell Us What You Need";
+
+  if (serviceId) {
+    try {
+      const { service: s } = await api(`/api/marketplace/services/${serviceId}`);
+      $("c2Work").value = s.title;
+      $("c2Budget").value = Math.max(1000, Math.round(s.base_price * 0.9));
+      $("c2Days").value = Math.max(1, s.delivery_days);
+      $("c2Compromise").value = "Minimum 7 pages, flexible deadline";
+      $("v2LegacyLink").classList.remove("hidden");
+      $("v2LegacyLink").onclick = async (ev) => {
+        ev.preventDefault();
+        $("v2BriefDialog").close();
+        try {
+          const res = await api(`/api/marketplace/services/${serviceId}/negotiate`, { body: {} });
+          STATE.currentProject = res.project;
+          showView("viewProject");
+          renderProject(res.project);
+          notify(`Negotiation room ${res.room_code} created. Invite the freelancer to join!`);
+        } catch (err) { alert(err.message); }
+      };
+    } catch { /* fallback defaults */ }
+  } else {
+    $("c2Work").value = "Responsive custom web project";
+    $("c2Budget").value = 22000;
+    $("c2Days").value = 14;
+    $("c2Compromise").value = "Minimum 7 pages acceptable";
+    $("v2LegacyLink").classList.add("hidden");
   }
+  $("v2BriefDialog").showModal();
+}
+
+function renderConvergenceSvg(view) {
+  const cPts = view.convergence?.client || [];
+  const fPts = view.convergence?.freelancer || [];
+  const allPts = [...cPts, ...fPts].filter((p) => p.price != null);
+  if (!allPts.length) {
+    return `<div class="hint" style="padding:70px 12px; text-align:center;">Waiting for public opening offers...</div>`;
+  }
+  const prices = allPts.map((p) => p.price);
+  const minP = Math.min(...prices) * 0.92;
+  const maxP = Math.max(...prices) * 1.06;
+  const span = Math.max(1, maxP - minP);
+  const maxR = Math.max(view.max_rounds || 5, ...allPts.map((p) => p.round), 2);
+  const W = 440, H = 200, PX = 48, PY = 22;
+  const sx = (r) => PX + ((r - 1) / Math.max(1, maxR - 1)) * (W - PX * 2);
+  const sy = (p) => H - PY - ((p - minP) / span) * (H - PY * 2);
+
+  const line = (pts, color, labelOffset) => {
+    if (!pts.length) return "";
+    const coords = pts.map((p) => `${sx(p.round).toFixed(1)},${sy(p.price).toFixed(1)}`).join(" ");
+    const dots = pts.map((p, idx) => {
+      const prev = idx > 0 ? pts[idx - 1] : null;
+      const scopeTag = prev && prev.units !== p.units ? ` (${p.units}p)` : "";
+      return `
+        <circle cx="${sx(p.round).toFixed(1)}" cy="${sy(p.price).toFixed(1)}" r="4.5" fill="${color}" />
+        <text x="${sx(p.round).toFixed(1)}" y="${(sy(p.price) + labelOffset).toFixed(1)}" text-anchor="middle" font-size="10" fill="${color}">₹${Math.round(p.price / 1000)}k${esc(scopeTag)}</text>
+      `;
+    }).join("");
+    return `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${coords}" />${dots}`;
+  };
+
+  let dealMark = "";
+  if (view.proposal && allPts.length) {
+    const lastR = Math.max(...allPts.map((p) => p.round));
+    const dx = sx(lastR);
+    const dy = sy(view.proposal.price);
+    dealMark = `<circle cx="${dx.toFixed(1)}" cy="${dy.toFixed(1)}" r="8" fill="none" stroke="var(--won)" stroke-width="2.5" />`;
+  }
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:200px; display:block;">
+      <line x1="${PX}" y1="${H - PY}" x2="${W - 14}" y2="${H - PY}" stroke="var(--border)" />
+      <line x1="${PX}" y1="10" x2="${PX}" y2="${H - PY}" stroke="var(--border)" />
+      <text x="${PX - 6}" y="${PY + 4}" text-anchor="end" font-size="10" fill="var(--muted)">₹${Math.round(maxP / 1000)}k</text>
+      <text x="${PX - 6}" y="${H - PY}" text-anchor="end" font-size="10" fill="var(--muted)">₹${Math.round(minP / 1000)}k</text>
+      ${line(fPts, "var(--seller)", -9)}
+      ${line(cPts, "var(--buyer)", 14)}
+      ${dealMark}
+    </svg>
+  `;
+}
+
+function renderWhyTruNegoHtml(why) {
+  if (!why) return "";
+  const a = why.option_a_lowest_fixed;
+  const b = why.option_b_lowest_compliant;
+  const c = why.option_c_negotiated;
+  return `
+    <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+      <h3 style="margin:0;">Why TruNego? (Fixed Listings vs Negotiated Outcome)</h3>
+      <span class="badge ok">${esc(why.headline || "Comparison")}</span>
+    </div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));">
+      <div class="rag-card">
+        <strong>Option A · Lowest Fixed Price</strong>
+        <div>${a ? `${esc(a.service_title)} (${inr(a.price)} · ${a.delivery_days}d)` : "—"}</div>
+        <span class="hint">${a ? (a.meets_brief_without_negotiation ? "Meets brief initially" : "Does not meet every brief constraint without negotiation") : ""}</span>
+      </div>
+      <div class="rag-card">
+        <strong>Option B · Lowest Compliant Quote</strong>
+        <div>${b ? `${esc(b.service_title)} (${inr(b.price)} · ${b.delivery_days}d)` : "None without negotiation"}</div>
+        <span class="hint">${b ? "Satisfied all constraints before negotiation" : "No fixed listing matched your budget & deadline as-is"}</span>
+      </div>
+      <div class="rag-card" style="border-color:var(--won);">
+        <strong>Option C · TruNego Proposal</strong>
+        <div>${c ? `${inr(c.price)} · ${c.scope_units} pages · ${c.delivery_days}d · ${c.revisions} rev` : "No agreement reached yet"}</div>
+        <span class="hint">${c ? esc(c.explanation) : "Hard limits protected on both sides."}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderV2Simulator(view) {
+  STATE.currentNegId = view.neg_id;
+  $("simTitle").textContent = `${view.service_title} (${view.neg_id})`;
+  $("simModeBadge").textContent = view.mode === "one_to_many" ? "One-to-Many" : "One-to-One";
+  $("simStatusBadge").textContent = view.paused ? "PAUSED" : view.status;
+  $("simRoundBadge").textContent = `Round ${view.round} / ${view.max_rounds}`;
+  const elapsedS = view.fairness?.elapsed_ms ? (view.fairness.elapsed_ms / 1000).toFixed(1) : "Live";
+  $("simElapsedBadge").textContent = `${elapsedS}${typeof elapsedS === "string" && elapsedS === "Live" ? "" : "s"}`;
+  $("simProviderBadge").textContent = `AI: ${view.provider_used}`;
+
+  const terminal = ["PROPOSAL_READY", "NO_DEAL", "CANCELLED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED"].includes(view.status);
+  $("simPauseBtn").classList.toggle("hidden", terminal || view.paused);
+  $("simResumeBtn").classList.toggle("hidden", terminal || !view.paused);
+  $("simStopBtn").classList.toggle("hidden", terminal);
+
+  const lastClient = [...(view.turns || [])].reverse().find((t) => t.role === "client");
+  const lastFl = [...(view.turns || [])].reverse().find((t) => t.role === "freelancer");
+
+  $("simClientOffer").textContent = lastClient ? inr(lastClient.offer_price) : "—";
+  $("simClientStrategy").textContent = lastClient ? lastClient.strategy : "Preparing";
+  $("simClientTerms").textContent = lastClient
+    ? `${lastClient.scope_units} pages · ${lastClient.delivery_days}d delivery · ${lastClient.revisions} rev · ${lastClient.support_days}d support`
+    : "Reviewing requirements...";
+  $("simClientDecision").textContent = lastClient ? lastClient.decision_summary : "Your client agent protects your confidential budget cap.";
+  $("simClientBounds").textContent = view.viewer_role === "client"
+    ? `Your private cap: ${inr(view.your_private_bounds?.max_budget)} · Min ${view.your_private_bounds?.min_units}p · Max ${view.your_private_bounds?.max_days}d`
+    : "Client private limits are confidential.";
+
+  $("simFreelancerAsk").textContent = lastFl ? inr(lastFl.offer_price) : inr(view.listed_price);
+  $("simFreelancerStrategy").textContent = lastFl ? lastFl.strategy : "Policy loaded";
+  $("simFreelancerTerms").textContent = lastFl
+    ? `${lastFl.scope_units} pages · ${lastFl.delivery_days}d delivery · ${lastFl.revisions} rev · ${lastFl.support_days}d support`
+    : "Evaluating compatibility against saved policy...";
+  $("simFreelancerDecision").textContent = lastFl ? lastFl.decision_summary : "Freelancer agent protects confidential minimum fee.";
+  $("simFreelancerBounds").textContent = view.viewer_role === "freelancer"
+    ? `Your private floor: ${inr(view.your_private_bounds?.floor)} · Listed ${inr(view.your_private_bounds?.quote)}`
+    : "Freelancer private floor is confidential.";
+
+  const gap = view.convergence?.comparable_gap;
+  $("simGapBadge").textContent = gap == null ? "Packages differ" : `Comparable gap: ${inr(gap)}`;
+  $("simGraphWrap").innerHTML = renderConvergenceSvg(view);
+
+  const pend = view.pending_approval;
+  if (pend) {
+    $("simHilBox").classList.remove("hidden");
+    const isClientHil = pend.for_role === "client";
+    $("simHilBox").innerHTML = `
+      <strong>${esc(pend.title)}</strong>
+      <p style="margin:6px 0 10px;">${esc(pend.message)}</p>
+      <div class="row">
+        ${isClientHil ? `
+          <input id="hilNewBudget" type="number" value="${esc(pend.offer_price || "")}" style="width:140px; margin:0;" aria-label="New budget">
+          <button type="button" class="pill primary" id="hilIncreaseBtn">Increase Budget</button>
+          <button type="button" class="pill" id="hilScopeBtn">Adjust Optional Scope</button>
+        ` : `
+          <input id="hilNewFloor" type="number" value="${esc(Math.max(500, (pend.offer_price || 15000) - 1000))}" style="width:140px; margin:0;" aria-label="New floor">
+          <button type="button" class="pill primary" id="hilFloorBtn">Revise Minimum Fee</button>
+        `}
+        <button type="button" class="pill" id="hilKeepBtn">Keep My Current Limit</button>
+        <button type="button" class="pill danger" id="hilWalkBtn">Walk Away</button>
+      </div>
+    `;
+    const sendHil = async (decision, extra = {}) => {
+      try {
+        const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/decision`, {
+          body: { approval_id: pend.approval_id, decision, ...extra, sync: false },
+        });
+        renderV2Simulator(updated);
+        startV2Stream(view.neg_id);
+      } catch (e) { alert(e.message); }
+    };
+    if ($("hilIncreaseBtn")) $("hilIncreaseBtn").onclick = () => sendHil("increase_budget", { new_amount: Number($("hilNewBudget").value) });
+    if ($("hilScopeBtn")) $("hilScopeBtn").onclick = () => sendHil("adjust_scope");
+    if ($("hilFloorBtn")) $("hilFloorBtn").onclick = () => sendHil("revise_floor", { new_amount: Number($("hilNewFloor").value) });
+    if ($("hilKeepBtn")) $("hilKeepBtn").onclick = () => sendHil("keep_limit");
+    if ($("hilWalkBtn")) $("hilWalkBtn").onclick = () => sendHil("walk_away");
+  } else {
+    $("simHilBox").classList.add("hidden");
+  }
+
+  $("simEvidenceBtns").innerHTML = `
+    <button type="button" class="pill" id="simViewArtsBtn">View Artifacts (8)</button>
+    <a class="pill" href="/api/artifacts/${encodeURIComponent(view.neg_id)}/report.pdf" target="_blank">PDF Report</a>
+    <a class="pill" href="/api/artifacts/${encodeURIComponent(view.neg_id)}/export.json" target="_blank">JSON</a>
+  `;
+  $("simViewArtsBtn").onclick = () => openArtifactsModal(view.neg_id);
+
+  $("simTimeline").innerHTML = (view.turns || []).length
+    ? view.turns.map((t) => `
+      <div class="msg ${t.role === "client" ? "buyer" : "seller"}">
+        <div class="row" style="justify-content:space-between;">
+          <strong>Round ${t.round} · ${t.role === "client" ? "Client Agent" : "Freelancer Agent"} (${esc(t.action)})</strong>
+          <span class="badge">${inr(t.offer_price)} · ${t.scope_units}p · ${t.delivery_days}d</span>
+        </div>
+        <p style="margin:6px 0;">${esc(t.public_message)}</p>
+        <div class="row" style="font-size:12px; color:var(--muted);">
+          <span class="badge">${esc(t.execution_mode)}</span>
+          <span class="badge">${esc(t.model_used)}</span>
+          <span class="badge ok">Guardrails: ${esc(t.guardrail_status)}</span>
+        </div>
+        <details style="margin-top:6px;">
+          <summary style="cursor:pointer; font-size:12px; color:var(--muted);">Why this offer?</summary>
+          <p class="hint" style="margin:4px 0 0;">${esc(t.decision_summary)}${t.changed_terms?.length ? ` · Changes: ${esc(t.changed_terms.join(", "))}` : ""}</p>
+        </details>
+      </div>
+    `).join("")
+    : `<div class="hint">Negotiation turns will appear live as agents exchange offers.</div>`;
+
+  $("simActivities").innerHTML = (view.activities || []).slice().reverse().map((a) => `
+    <div class="sim-act-item">
+      <strong>${esc(a.label)}</strong>
+      ${a.detail ? `<div class="hint">${esc(a.detail)}</div>` : ""}
+    </div>
+  `).join("") || `<div class="hint">Waiting for engine events...</div>`;
+
+  $("simGuardrails").innerHTML = (view.guardrail_events || []).length
+    ? view.guardrail_events.map((g) => `<div class="badge warn">R${g.round} ${esc(g.role)}: ${esc(g.category)} — ${esc(g.safe_reason)}</div>`).join(" ")
+    : "All published offers verified inside authorized owner limits; zero confidential leaks.";
+
+  if (view.why_trunego) {
+    $("simWhyBox").classList.remove("hidden");
+    $("simWhyBox").innerHTML = renderWhyTruNegoHtml(view.why_trunego);
+  } else {
+    $("simWhyBox").classList.add("hidden");
+  }
+
+  if (view.proposal || view.status === "NO_DEAL" || view.project_id) {
+    $("simProposalBox").classList.remove("hidden");
+    if (view.proposal) {
+      const appr = view.approvals || {};
+      const myApproved = Boolean(appr[view.viewer_role]);
+      $("simProposalBox").innerHTML = `
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h3 style="margin:0;">Step 3 · Recommended Agreement Proposal</h3>
+            <p style="margin:6px 0;"><strong>${inr(view.proposal.price)}</strong> · ${view.proposal.units} pages · ${view.proposal.days} days delivery · ${view.proposal.revisions} revisions · ${view.proposal.support}d support</p>
+            <p class="hint" style="margin:0;">Fairness: ${esc(view.fairness?.fairness_band || "Balanced")} · Efficiency: ${esc(view.fairness?.efficiency_score || 100)}% · Scope changed: ${view.fairness?.scope_changed ? "Yes (adjusted cleanly)" : "No (full scope)"}</p>
+          </div>
+          <div class="row">
+            ${view.project_id ? `
+              <button type="button" class="pill ok" id="simOpenProjBtn">Open E-Agreement &amp; Razorpay Payment →</button>
+            ` : `
+              <button type="button" class="pill ok" id="simApproveDealBtn" ${myApproved ? "disabled" : ""}>${myApproved ? "Approved — Waiting for Other Party" : "Approve & Generate E-Agreement"}</button>
+              <button type="button" class="pill danger" id="simRejectDealBtn">Reject Proposal</button>
+            `}
+          </div>
+        </div>
+      `;
+      if ($("simOpenProjBtn")) $("simOpenProjBtn").onclick = () => openProject(view.project_id);
+      if ($("simApproveDealBtn")) {
+        $("simApproveDealBtn").onclick = async () => {
+          const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/approve-deal`, { body: { approved: true } });
+          renderV2Simulator(updated);
+          if (updated.project_id) {
+            notify("Agreement v1 generated! Redirecting to sign & pay.");
+            openProject(updated.project_id);
+          } else {
+            notify("Your approval is saved. Waiting for the other party to confirm.");
+          }
+        };
+      }
+      if ($("simRejectDealBtn")) {
+        $("simRejectDealBtn").onclick = async () => {
+          const updated = await api(`/api/v2/negotiations/${encodeURIComponent(view.neg_id)}/approve-deal`, { body: { approved: false } });
+          renderV2Simulator(updated);
+        };
+      }
+    } else {
+      $("simProposalBox").innerHTML = `<h3>No Deal Reached</h3><p class="hint">${esc(view.reason || "Authorized constraints prevented an agreement.")}</p>`;
+    }
+  } else {
+    $("simProposalBox").classList.add("hidden");
+  }
+}
+
+function startV2Stream(negId) {
+  stopPolling();
+  const terminal = (s) => ["PROPOSAL_READY", "NO_DEAL", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER", "CANCELLED", "AGREEMENT_GENERATED", "PROJECT_CONFIRMED"].includes(s);
+  if (window.EventSource) {
+    const es = new EventSource(`/api/v2/negotiations/${encodeURIComponent(negId)}/events`);
+    STATE.v2EventSource = es;
+    es.onmessage = (ev) => {
+      try {
+        const view = JSON.parse(ev.data);
+        renderV2Simulator(view);
+        if (terminal(view.status)) es.close();
+      } catch { /* ignore */ }
+    };
+    es.onerror = () => {
+      es.close();
+    };
+  } else {
+    STATE.v2PollTimer = setInterval(async () => {
+      try {
+        const view = await api(`/api/v2/negotiations/${encodeURIComponent(negId)}`);
+        renderV2Simulator(view);
+        if (terminal(view.status)) stopPolling();
+      } catch { stopPolling(); }
+    }, 900);
+  }
+}
+
+async function openV2Simulation(negId) {
+  showView("viewSimulator");
+  const view = await api(`/api/v2/negotiations/${encodeURIComponent(negId)}`);
+  renderV2Simulator(view);
+  if (!["PROPOSAL_READY", "NO_DEAL", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER", "CANCELLED"].includes(view.status)) {
+    startV2Stream(negId);
+  }
+}
+
+$("closeV2BriefDlg").onclick = () => $("v2BriefDialog").close();
+
+$("nlExtractBtn").onclick = async () => {
+  const txt = $("nlBriefInput").value.trim();
+  if (!txt) return;
+  $("nlBriefStatus").textContent = "Extracting structured requirements...";
+  try {
+    const { extracted, method, clarification_needed } = await api("/api/v2/brief/extract", { body: { text: txt, use_llm: true } });
+    if (extracted.work_summary) $("c2Work").value = extracted.work_summary;
+    if (extracted.max_budget) $("c2Budget").value = extracted.max_budget;
+    if (extracted.max_days) $("c2Days").value = extracted.max_days;
+    if (extracted.target_units) $("c2TargetUnits").value = extracted.target_units;
+    if (extracted.min_units) $("c2MinUnits").value = extracted.min_units;
+    if (extracted.mandatory_deliverables?.length) $("c2Mandatory").value = extracted.mandatory_deliverables.join(", ");
+    $("c2Compromise").value = `Min ${extracted.min_units} pages · ${extracted.priority} priority`;
+    $("nlBriefStatus").textContent = clarification_needed || `Extracted cleanly via ${method}. Review the 4 cards and click Negotiate for Me.`;
+  } catch (e) {
+    $("nlBriefStatus").textContent = e.message;
+  }
+};
+
+$("v2StartBtn").onclick = async () => {
+  $("v2BriefErr").textContent = "";
+  const mandatory = $("c2Mandatory").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const payload = {
+    work_summary: $("c2Work").value.trim() || "Custom freelance project",
+    max_budget: Number($("c2Budget").value),
+    max_days: Number($("c2Days").value || 14),
+    target_units: Number($("c2TargetUnits").value || 10),
+    min_units: Number($("c2MinUnits").value || 7),
+    revisions: Number($("c2Revs").value || 2),
+    support_days: Number($("c2Sup").value || 7),
+    priority: $("c2Priority").value || "scope",
+    mandatory_deliverables: mandatory,
+    compromise_notes: $("c2Compromise").value.trim(),
+    provider: $("c2Provider").value || "auto",
+  };
+  if (!payload.max_budget || payload.max_budget < 500) {
+    $("v2BriefErr").textContent = "Enter your maximum budget (INR) before starting.";
+    return;
+  }
+  try {
+    $("v2BriefDialog").close();
+    if (STATE.v2BriefMode === "one_to_many") {
+      const res = await api("/api/v2/negotiations/one-to-many", { body: payload });
+      showView("viewOneToMany");
+      $("o2mHeader").innerHTML = `
+        <h2 style="margin:0 0 6px;">One-to-Many Comparison (${esc(res.batch_id)})</h2>
+        <p class="hint" style="margin:0;">Ran isolated autonomous negotiations across eligible services using your private limits.</p>
+      `;
+      $("o2mWhyBox").innerHTML = renderWhyTruNegoHtml(res.why_trunego);
+      $("o2mTableWrap").innerHTML = `
+        <table class="o2m-table">
+          <thead><tr><th>Service &amp; Freelancer</th><th>Initial Quote</th><th>Negotiated</th><th>Scope</th><th>Delivery</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            ${res.comparison.map((c) => `
+              <tr class="${c.neg_id === res.recommended_neg_id ? "o2m-row-rec" : ""}">
+                <td><strong>${esc(c.service_title)}</strong><div class="hint">by ${esc(c.freelancer_name)} ${c.neg_id === res.recommended_neg_id ? "· ⭐ Recommended" : ""}</div></td>
+                <td>${inr(c.initial_quote)}</td>
+                <td><strong>${c.negotiated_price ? inr(c.negotiated_price) : "—"}</strong></td>
+                <td>${c.scope_units ? `${c.scope_units} pages` : "—"}</td>
+                <td>${c.delivery_days ? `${c.delivery_days}d` : "—"}</td>
+                <td><span class="badge">${esc(c.status)}</span></td>
+                <td><button type="button" class="pill" data-open-sim="${esc(c.neg_id)}">Inspect Live Run</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+      $("o2mTableWrap").querySelectorAll("[data-open-sim]").forEach((b) => {
+        b.onclick = () => openV2Simulation(b.dataset.openSim);
+      });
+    } else {
+      payload.service_id = STATE.v2BriefServiceId;
+      const view = await api("/api/v2/negotiations", { body: payload });
+      openV2Simulation(view.neg_id);
+    }
+  } catch (e) {
+    $("v2BriefDialog").showModal();
+    $("v2BriefErr").textContent = e.message;
+  }
+};
+
+$("simBackBtn").onclick = () => (STATE.profile?.role === "freelancer" ? loadFreelancerDashboard() : loadClientDashboard());
+$("o2mBackBtn").onclick = () => { showView("viewBrowse"); loadServices(); };
+$("simPauseBtn").onclick = async () => {
+  if (!STATE.currentNegId) return;
+  const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/pause`, { method: "POST" });
+  renderV2Simulator(view);
+};
+$("simResumeBtn").onclick = async () => {
+  if (!STATE.currentNegId) return;
+  const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/resume`, { method: "POST" });
+  renderV2Simulator(view);
+  startV2Stream(STATE.currentNegId);
+};
+$("simStopBtn").onclick = async () => {
+  if (!STATE.currentNegId) return;
+  const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/cancel`, { method: "POST" });
+  renderV2Simulator(view);
+};
+
+async function loadNotifications() {
+  if (!STATE.user) return openAuth(false);
+  showView("viewNotifications");
+  const data = await api("/api/v2/negotiations");
+  const notifs = data.notifications || [];
+  $("notifsList").innerHTML = notifs.length
+    ? notifs.map((n) => `
+      <div class="panel row" style="justify-content:space-between;">
+        <span>${esc(n.text)}</span>
+        <button type="button" class="pill primary" data-open-notif="${esc(n.neg_id)}">Open Simulator</button>
+      </div>
+    `).join("")
+    : `<p class="hint">No pending alerts right now.</p>`;
+  $("notifsList").querySelectorAll("[data-open-notif]").forEach((b) => {
+    b.onclick = () => openV2Simulation(b.dataset.openNotif);
+  });
 }
 
 // ------------------------------------------------------------ Project Workspace ---
@@ -895,11 +1359,35 @@ async function loadClientDashboard() {
     return loadFreelancerDashboard();
   }
   showView("viewClientDash");
-  const { projects } = await api("/api/marketplace/projects");
+  const [{ projects }, v2Data] = await Promise.all([
+    api("/api/marketplace/projects"),
+    api("/api/v2/negotiations").catch(() => ({ negotiations: [] })),
+  ]);
+  const v2Mine = (v2Data.negotiations || []).filter((n) => n.your_role === "client");
+  if ($("clientV2List")) {
+    $("clientV2List").innerHTML = v2Mine.length
+      ? v2Mine.map((n) => `
+        <div class="panel row" style="justify-content:space-between;">
+          <div>
+            <strong>${esc(n.service_title)}</strong>
+            <div class="hint">${esc(n.neg_id)} · Round ${n.round}/${n.max_rounds} · ${n.proposed_price ? inr(n.proposed_price) : "In progress"} · AI: ${esc(n.provider_used)}</div>
+          </div>
+          <div class="row">
+            <span class="badge">${esc(n.status)}</span>
+            <button type="button" class="pill primary" data-open-v2="${esc(n.neg_id)}">Open Simulator</button>
+          </div>
+        </div>
+      `).join("")
+      : `<p class="hint">No TruNego AI negotiations yet. Pick a service and click "Negotiate with TruNego".</p>`;
+    $("clientV2List").querySelectorAll("[data-open-v2]").forEach((b) => {
+      b.onclick = () => openV2Simulation(b.dataset.openV2);
+    });
+  }
+
   const mine = projects.filter((p) => p.your_role === "client");
   $("clientProjectsList").innerHTML = mine.length
     ? mine.map(projectRowHtml).join("")
-    : `<div class="panel hint">You haven't started any client projects yet. Browse services and click "Negotiate with TruNego".</div>`;
+    : `<div class="panel hint">No confirmed agreements/projects yet.</div>`;
   $("clientProjectsList").querySelectorAll("[data-open-proj]").forEach((b) => {
     b.onclick = () => openProject(Number(b.dataset.openProj));
   });
@@ -918,21 +1406,33 @@ async function loadFreelancerDashboard() {
   $("pRate").value = prof.hourly_rate || "";
   $("pBio").value = prof.bio || "";
 
-  const [{ services }, { projects }] = await Promise.all([
+  const [{ services }, { projects }, v2Data] = await Promise.all([
     api("/api/marketplace/services"),
     api("/api/marketplace/projects"),
+    api("/api/v2/negotiations").catch(() => ({ negotiations: [] })),
   ]);
   const myServices = services.filter((s) => s.freelancer_id === STATE.user.id);
+  const policyStates = await Promise.all(
+    myServices.map((s) => api(`/api/v2/services/${s.id}/policy`).catch(() => ({ enabled: false, status: "disabled" })))
+  );
   $("myServicesList").innerHTML = myServices.length
-    ? myServices.map((s) => `
+    ? myServices.map((s, idx) => {
+      const ps = policyStates[idx] || {};
+      const badgeCls = ps.enabled ? "ok" : (ps.status === "suspended" ? "warn" : "");
+      return `
         <div class="panel">
-          <strong>${esc(s.title)}</strong>
+          <div class="row" style="justify-content:space-between;">
+            <strong>${esc(s.title)}</strong>
+            <span class="badge ${badgeCls}">${ps.enabled ? "AI Enabled" : esc(ps.status || "Disabled")}</span>
+          </div>
           <p class="hint">${esc(s.category_label)} · ${inr(s.base_price)} · ${s.delivery_days}d · ${s.revisions} rev · ${s.support_days}d support</p>
           <div class="row">
-            <button type="button" class="pill" data-enable-ai="${s.id}" data-price="${s.base_price}" data-days="${s.delivery_days}" data-revs="${s.revisions}" data-sup="${s.support_days}">Enable AI Negotiation</button>
+            <button type="button" class="pill primary" data-enable-ai="${s.id}" data-price="${s.base_price}" data-days="${s.delivery_days}" data-revs="${s.revisions}" data-sup="${s.support_days}">${ps.enabled ? "Edit AI Policy" : "Enable AI Negotiation"}</button>
+            ${ps.enabled ? `<button type="button" class="pill" data-suspend-ai="${s.id}">Suspend</button>` : ""}
             <button type="button" class="pill danger" data-revoke-ai="${s.id}">Revoke AI</button>
           </div>
-        </div>`).join("")
+        </div>`;
+    }).join("")
     : `<p class="hint">No services published yet.</p>`;
 
   $("myServicesList").querySelectorAll("[data-enable-ai]").forEach((b) => {
@@ -941,34 +1441,71 @@ async function loadFreelancerDashboard() {
       const floorStr = prompt(`Enter your confidential minimum fee (INR) for auto-negotiation (listed: ₹${quote}):`, String(Math.round(quote * 0.8)));
       if (!floorStr) return;
       try {
-        await api(`/api/freelance/policy/${b.dataset.enableAi}`, {
+        await api(`/api/v2/services/${b.dataset.enableAi}/policy`, {
           method: "PUT",
           body: {
             unit: "pages",
-            policy: {
-              quote, floor: Number(floorStr), units: 10,
-              days: Number(b.dataset.days), revisions: Number(b.dataset.revs), support: Number(b.dataset.sup),
-              credit: 1000, extension: 500,
-            },
+            quote,
+            floor: Number(floorStr),
+            units: 10,
+            days: Number(b.dataset.days),
+            revisions: Number(b.dataset.revs),
+            support: Number(b.dataset.sup),
+            credit: 1000,
+            extension: 500,
+            capacity: 2,
+            enabled: true,
           },
         });
         notify("AI Negotiation Policy enabled for this service!");
+        loadFreelancerDashboard();
+      } catch (e) { alert(e.message); }
+    };
+  });
+  $("myServicesList").querySelectorAll("[data-suspend-ai]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(`/api/v2/services/${b.dataset.suspendAi}/policy/status?action=suspend`, { method: "POST" });
+        notify("AI Policy suspended (your settings are kept for 1-click resume).");
+        loadFreelancerDashboard();
       } catch (e) { alert(e.message); }
     };
   });
   $("myServicesList").querySelectorAll("[data-revoke-ai]").forEach((b) => {
     b.onclick = async () => {
       try {
-        await api(`/api/freelance/policy/${b.dataset.revokeAi}`, { method: "DELETE" });
+        await api(`/api/v2/services/${b.dataset.revokeAi}/policy/status?action=revoke`, { method: "POST" });
         notify("AI Negotiation Policy revoked.");
+        loadFreelancerDashboard();
       } catch (e) { alert(e.message); }
     };
   });
 
+  const v2Incoming = (v2Data.negotiations || []).filter((n) => n.your_role === "freelancer");
+  if ($("freelancerV2List")) {
+    $("freelancerV2List").innerHTML = v2Incoming.length
+      ? v2Incoming.map((n) => `
+        <div class="panel row" style="justify-content:space-between;">
+          <div>
+            <strong>${esc(n.service_title)} · ${esc(n.client_name)}</strong>
+            <div class="hint">${esc(n.neg_id)} · Round ${n.round}/${n.max_rounds} · ${n.proposed_price ? inr(n.proposed_price) : "Active"}</div>
+          </div>
+          <div class="row">
+            <span class="badge">${esc(n.status)}</span>
+            <button type="button" class="pill primary" data-open-v2-fl="${esc(n.neg_id)}">Open Simulator</button>
+          </div>
+        </div>
+      `).join("")
+      : `<p class="hint">No incoming automated negotiations yet.</p>`;
+    $("freelancerV2List").querySelectorAll("[data-open-v2-fl]").forEach((b) => {
+      b.onclick = () => openV2Simulation(b.dataset.openV2Fl);
+    });
+  }
+
   const incoming = projects.filter((p) => p.your_role === "freelancer");
   $("freelancerProjectsList").innerHTML = incoming.length
     ? incoming.map(projectRowHtml).join("")
-    : `<p class="hint">No incoming client negotiations yet.</p>`;
+    : `<p class="hint">No incoming client agreements yet.</p>`;
   $("freelancerProjectsList").querySelectorAll("[data-open-proj]").forEach((b) => {
     b.onclick = () => openProject(Number(b.dataset.openProj));
   });
@@ -999,19 +1536,44 @@ $("serviceForm").onsubmit = async (e) => {
       $("svcMsg").textContent = "Only Freelancer accounts can publish services.";
       return;
     }
-    await api("/api/marketplace/services", {
+    const created = await api("/api/marketplace/services", {
       body: {
         title: $("sTitle").value.trim(),
         category: $("sCat").value,
         base_price: Number($("sPrice").value),
         delivery_days: Number($("sDays").value),
-        revisions: Number($("sRevs").value || 2),
-        support_days: Number($("sSup").value || 7),
+        revisions: Number($("sRevs")?.value || 2),
+        support_days: Number($("sSup")?.value || 14),
         description: $("sDesc").value.trim(),
       },
     });
+    const svcId = created.service?.id;
+    const autoEnable = $("sAutoEnable") ? $("sAutoEnable").checked : true;
+    const listedPrice = Number($("sPrice").value);
+    const floorVal = Number($("sFloor")?.value || Math.max(500, Math.round(listedPrice * 0.8)));
+    if (svcId && autoEnable) {
+      await api(`/api/v2/services/${svcId}/policy`, {
+        method: "PUT",
+        body: {
+          unit: "pages",
+          quote: listedPrice,
+          floor: Math.min(listedPrice, Math.max(500, floorVal)),
+          units: Number($("sUnits")?.value || 10),
+          days: Number($("sDays").value),
+          revisions: Number($("sRevs")?.value || 2),
+          support: Number($("sSup")?.value || 14),
+          credit: Number($("sCredit")?.value || 1000),
+          extension: Number($("sExtension")?.value || 500),
+          capacity: Number($("sCapacity")?.value || 2),
+          payment_terms: $("sPayPref")?.value || "50% upfront, 50% on delivery",
+          approval_mode: $("sApprovalMode")?.value || "auto",
+          strategy_preference: $("sStrat")?.value || "balanced",
+          enabled: true,
+        },
+      });
+    }
     $("serviceForm").reset();
-    $("svcMsg").textContent = "Service published!";
+    $("svcMsg").textContent = autoEnable ? "Service published & AI Negotiation enabled!" : "Service published!";
     loadFreelancerDashboard();
   } catch (err) {
     $("svcMsg").textContent = err.message;
@@ -1021,6 +1583,9 @@ $("serviceForm").onsubmit = async (e) => {
 // ------------------------------------------------------------ Navigation & Init ---
 $("navClient").onclick = loadClientDashboard;
 $("navFreelancer").onclick = loadFreelancerDashboard;
+if ($("navNotifs")) $("navNotifs").onclick = loadNotifications;
+if ($("heroCompareBtn")) $("heroCompareBtn").onclick = () => startNegotiation(null, "one_to_many");
+if ($("clientCompareBtn")) $("clientCompareBtn").onclick = () => startNegotiation(null, "one_to_many");
 $("clientBrowseBtn").onclick = () => { showView("viewBrowse"); loadServices(); };
 $("backToBrowse").onclick = () => { showView("viewBrowse"); loadServices(); };
 $("backToDash").onclick = () => (STATE.profile?.role === "freelancer" ? loadFreelancerDashboard() : loadClientDashboard());
@@ -1071,9 +1636,9 @@ $("ragAskBtn").onclick = async () => {
 };
 $("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("ragAskBtn").click(); });
 
-(function initMarketplaceVoice() {
-  const btn = $("ragMicBtn");
-  const status = $("ragVoiceStatus");
+(function initVoice(btnId, inputId, statusId) {
+  const btn = $(btnId);
+  const status = $(statusId);
   if (!btn || !status) return;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
@@ -1100,14 +1665,14 @@ $("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag
     rec.lang = "en-IN";
     rec.interimResults = true;
     rec.continuous = false;
-    const base = $("ragInput").value.trim();
+    const base = $(inputId).value.trim();
     let finalText = base ? base + " " : "";
 
     rec.onstart = () => {
       listening = true;
       btn.textContent = "⏹️ Stop";
       btn.setAttribute("aria-pressed", "true");
-      status.textContent = "Listening… speak your question, then click Stop or edit the text.";
+      status.textContent = "Listening… speak clearly, then click Stop or edit the text.";
     };
     rec.onresult = (ev) => {
       let interim = "";
@@ -1116,7 +1681,7 @@ $("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag
         if (ev.results[i].isFinal) finalText += t + " ";
         else interim += t;
       }
-      $("ragInput").value = (finalText + interim).trim();
+      $(inputId).value = (finalText + interim).trim();
     };
     rec.onerror = (ev) => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
@@ -1129,12 +1694,33 @@ $("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("rag
     };
     rec.onend = () => {
       listening = false;
-      btn.textContent = "🎙️ Voice";
+      btn.textContent = btnId === "ragMicBtn" ? "🎙️ Voice" : "🎙️ Speak";
       btn.setAttribute("aria-pressed", "false");
       if (!status.textContent.includes("denied") && !status.textContent.includes("No speech") && !status.textContent.includes("error")) {
-        status.textContent = $("ragInput").value.trim() ? "Speech captured. Edit if needed and click Ask Assistant." : "";
+        status.textContent = $(inputId).value.trim() ? "Speech captured. Edit if needed before submitting." : "";
       }
     };
+    rec.start();
+  };
+})("ragMicBtn", "ragInput", "ragVoiceStatus");
+(function wireBriefVoice() {
+  const btn = $("nlBriefMicBtn");
+  const status = $("nlBriefStatus");
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!btn || !status) return;
+  if (!SR) {
+    btn.disabled = true;
+    return;
+  }
+  btn.onclick = () => {
+    const rec = new SR();
+    rec.lang = "en-IN";
+    status.textContent = "Listening for your project brief...";
+    rec.onresult = (ev) => {
+      $("nlBriefInput").value = Array.from(ev.results).map((r) => r[0].transcript).join(" ").trim();
+      status.textContent = "Captured! Click Extract to fill the 4 cards.";
+    };
+    rec.onerror = (ev) => { status.textContent = `Voice error: ${ev.error}`; };
     rec.start();
   };
 })();
@@ -1147,12 +1733,14 @@ document.querySelector('.nav button[data-view="browse"]').onclick = () => { show
   await refreshMe();
   renderCategories();
   await loadServices();
-  const pid = new URLSearchParams(location.search).get("project");
-  if (pid) {
-    if (STATE.user) {
-      openProject(Number(pid));
-    } else {
-      openAuth(false);
-    }
+  const params = new URLSearchParams(location.search);
+  const pid = params.get("project");
+  const nid = params.get("neg");
+  if (nid) {
+    if (STATE.user) openV2Simulation(nid);
+    else openAuth(false);
+  } else if (pid) {
+    if (STATE.user) openProject(Number(pid));
+    else openAuth(false);
   }
 })();

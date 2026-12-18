@@ -431,6 +431,11 @@ def sign_project_agreement(project_id: int, body: SignAgreementIn, request: Requ
     updated_agr = ms.add_agreement_signature(agr["id"], user["id"], role, typed_name, agr["version"], agr["content_hash"])
     if updated_agr["status"] == "signed":
         proj = ms.update_project(project_id, status="agreement_signed")
+        with store._lock:
+            db = store._db()
+            if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trunego_sessions'").fetchone():
+                db.execute("UPDATE trunego_sessions SET status='SIGNED' WHERE project_id=?", (project_id,))
+                db.commit()
     return {"ok": True, "agreement": updated_agr, "project": _public_project(proj, role)}
 
 
@@ -547,6 +552,11 @@ def create_payment_order(project_id: int, request: Request):
         sandbox=True,
     )
     ms.update_project(project_id, status="payment_pending")
+    with store._lock:
+        db = store._db()
+        if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trunego_sessions'").fetchone():
+            db.execute("UPDATE trunego_sessions SET status='PAYMENT_PENDING' WHERE project_id=?", (project_id,))
+            db.commit()
     return {
         "ok": True,
         "sandbox": True,
@@ -570,8 +580,31 @@ class VerifyPaymentIn(BaseModel):
 def _finalize_verified_payment(pay: dict, payment_id: str) -> dict:
     if pay["status"] == "paid":
         return pay
+    proj = ms.get_project(pay["project_id"])
+    with store._lock:
+        db = store._db()
+        if proj:
+            pol_row = db.execute(
+                "SELECT policy_json FROM trunego_saved_policies WHERE service_id=?",
+                (proj["service_id"],),
+            ).fetchone() if db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='trunego_saved_policies'"
+            ).fetchone() else None
+            if pol_row:
+                cap = int(json.loads(pol_row["policy_json"]).get("capacity", 1) or 1)
+                confirmed = db.execute(
+                    "SELECT COUNT(*) FROM projects WHERE freelancer_id=? AND status='project_confirmed' AND id!=?",
+                    (proj["freelancer_id"], proj["id"]),
+                ).fetchone()[0]
+                if confirmed >= cap:
+                    raise HTTPException(409, "Freelancer project capacity is already full.")
     updated_pay = ms.update_payment_status(pay["razorpay_order_id"], "paid", payment_id=payment_id)
     ms.update_project(pay["project_id"], status="project_confirmed")
+    with store._lock:
+        db = store._db()
+        if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trunego_sessions'").fetchone():
+            db.execute("UPDATE trunego_sessions SET status='PROJECT_CONFIRMED' WHERE project_id=?", (pay["project_id"],))
+            db.commit()
     return updated_pay
 
 
