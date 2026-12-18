@@ -9,6 +9,7 @@ let STATE = {
   activeCat: "",
   currentProject: null,
   pollTimer: null,
+  projPollTimer: null,
   signingUp: false,
   razorpayConfigured: false,
 };
@@ -66,6 +67,10 @@ function stopPolling() {
   if (STATE.pollTimer) {
     clearInterval(STATE.pollTimer);
     STATE.pollTimer = null;
+  }
+  if (STATE.projPollTimer) {
+    clearInterval(STATE.projPollTimer);
+    STATE.projPollTimer = null;
   }
 }
 
@@ -310,6 +315,50 @@ function renderProject(p) {
   renderDealSection(p);
   renderAgreementSection(p);
   renderPaymentSection(p);
+  startProjectStatusPoll(p);
+}
+
+function _projSig(p) {
+  return [
+    p.status,
+    p.client_deal_approved,
+    p.freelancer_deal_approved,
+    p.agreement?.version,
+    p.agreement?.status,
+    p.agreement?.signatures?.length || 0,
+    p.payment?.status,
+  ].join("|");
+}
+
+function startProjectStatusPoll(p) {
+  if (STATE.projPollTimer) {
+    clearInterval(STATE.projPollTimer);
+    STATE.projPollTimer = null;
+  }
+  const terminal = ["project_confirmed", "negotiation_failed", "agreement_rejected"];
+  if (!p || p.status === "negotiation_initiated" || terminal.includes(p.status)) return;
+  const projectId = p.id;
+  const prevSig = _projSig(p);
+  STATE.projPollTimer = setInterval(async () => {
+    if (!STATE.currentProject || STATE.currentProject.id !== projectId || $("viewProject").classList.contains("hidden")) {
+      clearInterval(STATE.projPollTimer);
+      STATE.projPollTimer = null;
+      return;
+    }
+    try {
+      const { project: fresh } = await api(`/api/marketplace/projects/${projectId}`);
+      if (_projSig(fresh) !== prevSig) {
+        STATE.currentProject = fresh;
+        renderProject(fresh);
+        if (fresh.status === "agreement_generated") notify("Both approved! Electronic Agreement is ready.");
+        else if (fresh.status === "agreement_signed") notify("Both signed! Ready for Razorpay sandbox payment.");
+        else if (fresh.status === "project_confirmed") notify("Payment verified! Project is confirmed.");
+      }
+    } catch {
+      clearInterval(STATE.projPollTimer);
+      STATE.projPollTimer = null;
+    }
+  }, 2500);
 }
 
 $("joinNegBtn").onclick = async () => {
