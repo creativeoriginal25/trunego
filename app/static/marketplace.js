@@ -325,6 +325,80 @@ $("joinNegBtn").onclick = async () => {
   }
 };
 
+function autofillBrief(role) {
+  const isClient = role === "client";
+  const defaults = isClient
+    ? {
+        bMode: "ai",
+        bPersona: "friendly",
+        bLimit: "26000",
+        bOpening: "20000",
+        bTarget: "23000",
+        bScope: "Full responsive web app + deployment",
+        bScopePrio: "must",
+        bDeadline: "10 days",
+        bDeadlinePrio: "important",
+        bRevisions: "3 revision rounds",
+        bRevisionsPrio: "flexible",
+        bPayTerms: "100% upon mutual agreement",
+        bPayTermsPrio: "important",
+        bSupport: "14 days post-delivery",
+        bSupportPrio: "flexible",
+        bMaxDays: "12",
+        bMinRevs: "2",
+        bMinSup: "7",
+      }
+    : {
+        bMode: "ai",
+        bPersona: "friendly",
+        bLimit: "22000",
+        bOpening: "25000",
+        bTarget: "24500",
+        bScope: "Full responsive web app + deployment",
+        bScopePrio: "must",
+        bDeadline: "10 days",
+        bDeadlinePrio: "important",
+        bRevisions: "3 revision rounds",
+        bRevisionsPrio: "flexible",
+        bPayTerms: "100% upon mutual agreement",
+        bPayTermsPrio: "important",
+        bSupport: "14 days post-delivery",
+        bSupportPrio: "flexible",
+        bMaxDays: "",
+        bMinRevs: "",
+        bMinSup: "",
+      };
+  Object.entries(defaults).forEach(([id, val]) => {
+    const el = $(id);
+    if (!el) return;
+    if (el.tagName === "SELECT" || !el.value) el.value = val;
+  });
+}
+
+$("briefForm").addEventListener("keydown", (e) => {
+  if (e.key === "Tab" && STATE.currentProject) {
+    autofillBrief(STATE.currentProject.your_role);
+  }
+});
+
+$("serviceForm").addEventListener("keydown", (e) => {
+  if (e.key === "Tab") {
+    const svcDefaults = {
+      sTitle: "Custom FastAPI & React SaaS MVP",
+      sCat: "web-dev",
+      sPrice: "25000",
+      sDays: "10",
+      sRevs: "3",
+      sSup: "14",
+      sDesc: "Production-ready responsive web application with FastAPI backend, auth, and deployment guide.",
+    };
+    Object.entries(svcDefaults).forEach(([id, val]) => {
+      const el = $(id);
+      if (el && !el.value) el.value = val;
+    });
+  }
+});
+
 $("briefForm").onsubmit = async (e) => {
   e.preventDefault();
   $("negErr").textContent = "";
