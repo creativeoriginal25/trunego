@@ -1003,11 +1003,25 @@ $("searchInput").addEventListener("keydown", (e) => { if (e.key === "Enter") loa
 $("ragAskBtn").onclick = async () => {
   const q = $("ragInput").value.trim();
   if (!q) return;
+  $("ragFilter").textContent = "";
   $("ragAnswer").textContent = "Searching TruWork catalog...";
   $("ragCards").innerHTML = "";
   try {
     const res = await api("/api/marketplace/ask", { body: { question: q } });
+    $("ragFilter").textContent = res.filter_applied ? `Interpreted filter: ${res.filter_applied}` : "";
     $("ragAnswer").textContent = res.answer;
+    if (res.clarification?.options?.length) {
+      $("ragCards").innerHTML = res.clarification.options.map((opt) =>
+        `<button type="button" class="pill" data-clarify="${esc(opt)}">${esc(opt)}</button>`
+      ).join("");
+      $("ragCards").querySelectorAll("[data-clarify]").forEach((b) => {
+        b.onclick = () => {
+          $("ragInput").value = `${q.replace(/\d[\d,\s]*/g, "").trim()} ${b.dataset.clarify}`.trim();
+          $("ragAskBtn").click();
+        };
+      });
+      return;
+    }
     const sources = res.sources || [];
     if (sources.length) {
       $("ragCards").innerHTML = sources.map((s) => `

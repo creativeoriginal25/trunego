@@ -53,10 +53,48 @@ def test_rag_grounded_answers_new_service_and_guardrails():
 
     # Verify View Service card & Web Speech API voice UI elements exist
     html = c.get("/marketplace").text
-    assert 'id="ragMicBtn"' in html and 'id="ragCards"' in html and 'id="ragVoiceStatus"' in html
+    assert 'id="ragMicBtn"' in html and 'id="ragCards"' in html and 'id="ragVoiceStatus"' in html and 'id="ragFilter"' in html
     js = c.get("/static/marketplace.js").text
     assert "View Service" in js and "openServiceDetail" in js
     assert "SpeechRecognition" in js and "not-allowed" in js and "no-speech" in js and "pagehide" in js
+
+
+def test_rag_price_filter_conditions_and_speech_numbers():
+    fl = _new_user("freelancer", "Exact Price Dev")
+    for price in (20000, 25000, 30000):
+        fl.post("/api/marketplace/services", json={
+            "title": f"Web Site {price}", "category": "web-dev",
+            "description": "Responsive web development service.",
+            "base_price": price, "delivery_days": 7, "revisions": 2, "support_days": 7,
+        })
+
+    # Strict less-than (< 25000)
+    for q in ("Which web services under 25000?", "Which web services below ₹25,000?"):
+        r = fl.post("/api/marketplace/ask", json={"question": q}).json()
+        assert r["filter_applied"] == "Price < ₹25,000"
+        assert r["sources"] and all(s["base_price"] < 25000 for s in r["sources"])
+
+    # Inclusive (<= 25000), including speech-recognized "25 000"
+    for q in ("Web services up to 25000", "Web services within 25,000", "Web services at most 25 000"):
+        r = fl.post("/api/marketplace/ask", json={"question": q}).json()
+        assert r["filter_applied"] == "Price <= ₹25,000"
+        prices = [s["base_price"] for s in r["sources"]]
+        assert 25000 in prices and all(p <= 25000 for p in prices)
+
+    # Exact (== 25000)
+    r_eq = fl.post("/api/marketplace/ask", json={"question": "Web services exactly 25 000"}).json()
+    assert r_eq["filter_applied"] == "Price == ₹25,000"
+    assert r_eq["sources"] and all(s["base_price"] == 25000 for s in r_eq["sources"])
+
+    # Ambiguous bare price -> asks clarification, never guesses
+    r_amb = fl.post("/api/marketplace/ask", json={"question": "Which web developer offers 25 000"}).json()
+    assert r_amb["guardrail"] == "clarification_needed"
+    assert r_amb["sources"] == []
+    assert "exactly at ₹25,000" in r_amb["answer"] and "within a budget of ₹25,000" in r_amb["answer"]
+
+    # No matches
+    r_none = fl.post("/api/marketplace/ask", json={"question": "Web services exactly 19999"}).json()
+    assert r_none["sources"] == [] and "No published TruWork services matched" in r_none["answer"]
 
 
 def test_freelance_policy_authorization_and_csv_comparison():

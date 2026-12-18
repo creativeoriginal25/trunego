@@ -77,19 +77,56 @@ def answer_marketplace_question(question: str) -> dict:
             "guardrail": "out_of_domain",
         }
 
-    # Parse optional numeric filters (max price, min revisions, max delivery days)
+    # Parse optional numeric filters (max price, exact price, min revisions, max delivery days)
     s_norm = q.lower().replace(",", "")
     s_norm = re.sub(
         r"\b(one|two|three|four|five|six|seven|eight|nine|ten)\b",
         lambda m: str("zero one two three four five six seven eight nine ten".split().index(m[1])),
         s_norm,
     )
-    ceiling_m = re.search(r"(?:under|below|within|up\s+to|<=?)\s*(?:₹|rs\.?|inr)?\s*(\d+)(k)?\b", s_norm)
-    strict_under = bool(ceiling_m and re.search(r"\b(?:under|below)\b", ceiling_m.group(0)))
-    max_price: Optional[int] = (
-        int(ceiling_m.group(1)) * (1000 if ceiling_m.group(2) else 1) - (1 if strict_under else 0)
-        if ceiling_m else None
-    )
+    # Collapse speech-recognized grouped digits like "25 000" or "1 25 000" -> "25000" / "125000"
+    for _ in range(2):
+        s_norm = re.sub(r"\b(\d{1,3})\s+(\d{3})\b", r"\1\2", s_norm)
+
+    def _amt(num_str: str, k_flag: Optional[str]) -> int:
+        return int(num_str) * (1000 if k_flag else 1)
+
+    lt_m = re.search(r"\b(?:under|below|less\s+than)\s*(?:₹|rs\.?|inr)?\s*(\d+)(k)?\b|<\s*(?:₹|rs\.?|inr)?\s*(\d+)(k)?\b", s_norm)
+    le_m = re.search(r"\b(?:up\s+to|within|at\s+most|max(?:imum)?(?:\s+of)?)\s*(?:₹|rs\.?|inr)?\s*(\d+)(k)?\b|<=\s*(?:₹|rs\.?|inr)?\s*(\d+)(k)?\b", s_norm)
+    eq_m = re.search(r"\b(?:exactly|exact|equal\s+to)\s*(?:₹|rs\.?|inr)?\s*(\d+)(k)?\b", s_norm)
+
+    price_op: Optional[str] = None
+    price_val: Optional[int] = None
+    filter_label: Optional[str] = None
+
+    if lt_m:
+        price_op = "<"
+        price_val = _amt(lt_m.group(1) or lt_m.group(3), lt_m.group(2) or lt_m.group(4))
+        filter_label = f"Price < ₹{price_val:,}"
+    elif le_m:
+        price_op = "<="
+        price_val = _amt(le_m.group(1) or le_m.group(3), le_m.group(2) or le_m.group(4))
+        filter_label = f"Price <= ₹{price_val:,}"
+    elif eq_m:
+        price_op = "=="
+        price_val = _amt(eq_m.group(1), eq_m.group(2))
+        filter_label = f"Price == ₹{price_val:,}"
+    else:
+        # Check for bare price without a clear condition (exclude days/revisions)
+        cleaned_units = re.sub(r"\b\d+\s*(?:days?|d|revisions?|rev)\b", "", s_norm)
+        bare_m = re.search(r"(?:₹|rs\.?|inr)\s*(\d+)(k)?\b|\b(\d{4,})(k)?\b|\b(\d+)(k)\b", cleaned_units)
+        if bare_m:
+            raw_num = bare_m.group(1) or bare_m.group(3) or bare_m.group(5)
+            k_flag = bare_m.group(2) or bare_m.group(4) or bare_m.group(6)
+            amt = _amt(raw_num, k_flag)
+            return {
+                "answer": f"Did you mean services priced exactly at ₹{amt:,} or within a budget of ₹{amt:,}?",
+                "filter_applied": f"Clarification needed for ₹{amt:,}",
+                "clarification": {"amount": amt, "options": [f"within ₹{amt:,}", f"exactly ₹{amt:,}"]},
+                "sources": [],
+                "retrieval": "sqlite_fts5",
+                "guardrail": "clarification_needed",
+            }
 
     rev_m = re.search(r"\b(\d+)\s+revisions?\b", s_norm)
     min_revs: Optional[int] = int(rev_m.group(1)) if rev_m else None
@@ -122,7 +159,11 @@ def answer_marketplace_question(question: str) -> dict:
     sources = []
     for sid in matched_ids:
         s = all_svcs[sid]
-        if max_price is not None and s["base_price"] > max_price:
+        if price_op == "<" and not (s["base_price"] < price_val):
+            continue
+        if price_op == "<=" and not (s["base_price"] <= price_val):
+            continue
+        if price_op == "==" and not (s["base_price"] == price_val):
             continue
         if min_revs is not None and s["revisions"] < min_revs:
             continue
@@ -149,6 +190,7 @@ def answer_marketplace_question(question: str) -> dict:
 
     return {
         "answer": answer,
+        "filter_applied": filter_label,
         "sources": sources,
         "retrieval": "sqlite_fts5",
         "guardrail": "passed",
