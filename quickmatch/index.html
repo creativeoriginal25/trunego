@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TruNego · Autonomous Multi-Agent Negotiation</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg-page:#0d1115;--text:#eff4f6;--muted:#a5afb9;--accent:#92efc6;--edge:#2c353e;--bg:#151b21;--blue:#a4befa;--input-bg:#0e1419;color-scheme:dark}
+html.light{--bg-page:#f5f7fb;--text:#111318;--muted:#525866;--accent:#047857;--edge:#d6dce6;--bg:#ffffff;--blue:#0369a1;--input-bg:#f8f9fc;color-scheme:light}
+body{margin:0;font:15px/1.45 Arial,sans-serif;background:var(--bg-page);color:var(--text)}
+button,textarea,select,input{font:inherit;color:inherit}button,select{cursor:pointer}button{background:none;border:none}button:disabled{cursor:default;opacity:.55}button:hover:enabled{filter:brightness(1.08)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+main,header>div{max-width:1200px;margin:auto;padding:0 28px}
+header{border-bottom:1px solid var(--edge)}header>div,.line,.logo,.tag,.part{display:flex;align-items:center;gap:12px}header>div{height:70px;justify-content:space-between;flex-wrap:wrap}.logo{font-weight:750;font-size:22px;letter-spacing:-1px;gap:9px}.mark{display:inline-block;transform:skewX(-27deg);background:var(--accent);height:22px;width:7px;box-shadow:10px 0 var(--accent);margin-right:17px;margin-left:6px}.mark:after{content:"";display:block;width:25px;height:5px;background:var(--accent);margin-left:-8px}.part{border-left:1px solid var(--edge);padding-left:15px;margin-left:5px;font-size:13px;color:var(--muted);font-weight:400;letter-spacing:0}
+select,.outline,input{border:1px solid var(--edge);background:var(--bg);padding:8px 12px;border-radius:8px;font-size:13px}
+main{padding-bottom:45px}.intro{margin:28px 0 18px;justify-content:space-between;flex-wrap:wrap;gap:12px}h1,h2,h3,p{margin:0}h1{font-size:clamp(26px,3.4vw,38px);letter-spacing:-1.4px;line-height:1.15;font-weight:700}h2{font-size:19px;letter-spacing:-.45px}h3{font-size:16px}small,.small{font-size:13px;color:var(--muted)}.sub{color:var(--muted);margin-top:6px}
+.steps{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}.step-pill{font-size:12px;padding:5px 12px;border-radius:999px;border:1px solid var(--edge);color:var(--muted)}.step-pill.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+.tabs{padding:4px;border-radius:11px;background:var(--input-bg);border:1px solid var(--edge);display:flex}.tabs button{font-size:14px;padding:9px 15px;border-radius:8px;color:var(--muted);font-weight:600}.tabs button.on{background:var(--edge);color:var(--text)}
+.grid{display:grid;grid-template-columns:minmax(0, .95fr) minmax(0,1.25fr);gap:18px;align-items:start}
+.panel{background:var(--bg);border:1px solid var(--edge);border-radius:17px;overflow:hidden}.pad{padding:22px}.line{justify-content:space-between;flex-wrap:wrap;gap:8px}.tag{gap:6px;font-size:12px;font-weight:600;color:var(--accent)}.tag:before{content:"";height:7px;width:7px;background:currentColor;border-radius:50%}
+.prompt{background:var(--input-bg);border:1px solid var(--edge);border-radius:12px;padding:14px;margin-top:14px}.prompt:focus-within{border-color:var(--accent)}textarea{background:transparent;display:block;width:100%;font-size:17px;line-height:1.5;border:0;outline:none!important;resize:vertical;min-height:86px}.link{color:var(--accent);font-size:13px;padding:4px 0;font-weight:600}
+.primary{background:var(--accent);color:#0b211b;border-radius:10px;font-weight:bold;padding:14px 18px;width:100%;font-size:16px;margin-top:14px}html.light .primary{color:#fff}.primary span{float:right}.err{color:#ff8f70;margin-top:8px;font-size:14px}.eyebrow{color:var(--muted);font:600 11px/1.4 monospace;text-transform:uppercase;letter-spacing:1.4px}
+#shops{margin-top:14px}.shop{display:flex;gap:12px;align-items:center;text-align:left;width:100%;padding:12px 0;border-top:1px solid var(--edge)}.avatar{width:34px;height:34px;font-size:14px;display:inline-grid;place-items:center;border-radius:50%;background:#283848;color:#bcd5ff;font-weight:bold;flex-shrink:0}.a1{background:#393147;color:#d9b9f9}.a2{background:#49392d;color:#f9cf9d}.shop b{margin-left:auto;font-size:15px}.shop small{display:block}.shop.active{color:var(--accent)}.shop input{accent-color:var(--accent)}.space{margin-top:16px}
+.arena{background:radial-gradient(ellipse at 50% 34%,#1a302f 0%,#151e24 48%,#151b21 80%)}html.light .arena{background:#f0f4f8}.arena svg{width:100%;max-height:245px;display:block;margin:auto}.arena svg text{font-family:Arial;font-size:14px;fill:currentColor}.arena svg .cap{fill:var(--muted);font:11px monospace;letter-spacing:1.3px}.track{fill:none;stroke:#628c84;stroke-width:1.3;opacity:.52}.busy .track{stroke:var(--accent);stroke-dasharray:7 12;animation:dash 2s linear infinite}@keyframes dash{to{stroke-dashoffset:-76}}
+.robot-box{position:relative;width:100%;height:260px;border-radius:12px;overflow:hidden;border:1px solid var(--edge);background:#050505;margin-top:12px}.robot-box iframe{width:100%;height:100%;border:0;display:block}.robot-lbls{position:absolute;top:8px;left:10px;right:10px;display:flex;justify-content:space-between;pointer-events:none;z-index:2}.robot-lbls span{font:11px monospace;padding:3px 9px;border-radius:999px;background:rgba(5,5,5,.8);border:1px solid rgba(255,255,255,.22);color:#fff}
+.bottom{border-top:1px solid var(--edge);padding:17px 22px;line-height:1.5}.bottom p{margin-top:5px;font-size:14px;color:var(--muted)}
+.big .small{letter-spacing:0;font-size:16px}.big{font-size:32px;letter-spacing:-1.2px;font-weight:bold;margin:6px 0}.mint{color:var(--accent)}.metric{flex:1}.metrics{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px;border-top:1px solid var(--edge);padding-top:14px}.metric b{display:block;font-size:16px}
+table{width:100%;border-spacing:5px;font-size:14px;margin:13px -5px 4px;table-layout:fixed}th{text-align:center;font-weight:normal;color:var(--muted);font-size:13px}th:first-child{text-align:left;width:15%}td{padding:0}td button{padding:11px 2px;width:100%;border:1px solid var(--edge);border-radius:9px;background:var(--input-bg);font-size:14px}td button.chosen{background:rgba(146,239,198,.16);color:var(--accent);border-color:var(--accent)}td button.off{color:var(--muted);opacity:.75}td button.focus{outline:2px solid var(--text);outline-offset:-2px}td button small{display:block;font-size:11px;color:inherit;margin-top:3px}
+.cmp-table{width:100%;border-collapse:collapse;margin-top:12px;font-size:13px}.cmp-table th,.cmp-table td{padding:9px 8px;border-bottom:1px solid var(--edge);text-align:left}.cmp-table tr.hi{background:rgba(146,239,198,.1)}
+.msg{padding:12px 0;border-top:1px solid var(--edge);margin-top:6px}.msg p{font-size:14px;margin:5px 0}.msg b{color:var(--blue)}.msg.seller b{color:var(--accent)}.log{max-height:340px;overflow:auto;margin-top:10px;padding-right:7px}.foot{margin-top:22px;color:var(--muted);font-size:12px}
+#result{background:linear-gradient(130deg,rgba(24,48,45,.8),var(--bg) 68%)}html.light #result{background:linear-gradient(130deg,#ecfdf5,#fff 68%)}.chip{font:12px monospace;color:var(--accent);background:rgba(146,239,198,.15);display:inline-block;padding:4px 8px;border-radius:6px}
+.adv-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}label.mini{font-size:12px;color:var(--muted);display:block;margin-bottom:4px}
+dialog{max-width:min(92vw,560px);padding:26px;background:var(--bg);border:1px solid var(--edge);color:inherit;border-radius:17px}dialog::backdrop{background:rgba(0,0,0,.72)}dialog p{padding:8px 0}dialog .line{padding:9px 0;border-bottom:1px solid var(--edge)}[hidden]{display:none!important}
+@media(max-width:860px){.grid,.adv-grid{grid-template-columns:1fr}main,header>div{padding-left:16px;padding-right:16px}.pad{padding:16px}}
+@media print{body{background:white;color:black}header,main,dialog button{display:none!important}dialog[open]{width:100%;max-width:100%;background:white;color:black;border:0;position:static}}
+</style></head><body>
+<header><div><div class="logo"><i class="mark"></i>TruNego<span class="part">Demo Mode · QuickMatch</span></div>
+<div class="line">
+  <a class="outline" href="/marketplace">TruWork Marketplace</a>
+  <a class="outline" href="/live">2-Device Rooms</a>
+  <button class="outline" id="themeBtn" type="button">☀️ Light</button>
+  <select id="provider" aria-label="Negotiation provider"><option value="mock">Offline · Mock agents</option></select>
+</div></div></header>
+
+<main>
+<div class="line intro">
+  <div><h1>Tell TruNego what you want.</h1><p class="sub" id="item">One-click autonomous negotiation · Private owner constraints · Guardrail verified</p></div>
+  <div class="tabs"><button id="single" aria-pressed="false">One-to-One</button><button id="market" class="on" aria-pressed="true">Many-to-Many (3×3)</button></div>
+</div>
+<div class="steps">
+  <span class="step-pill on" id="st1">STEP 1 · Tell TruNego what you want</span>
+  <span class="step-pill" id="st2">STEP 2 · Click "Negotiate for Me"</span>
+  <span class="step-pill" id="st3">STEP 3 · Review recommended agreement</span>
+</div>
+
+<div class="grid">
+  <div>
+    <section class="panel pad">
+      <div class="line"><h2>Your buying brief</h2><div class="line"><button class="outline" id="micBtn" type="button">🎙️ Speak</button><button class="link" id="reset">Use example</button></div></div>
+      <div class="prompt"><textarea id="goal" aria-label="Your buying brief" rows="3" maxlength="320"></textarea>
+        <div class="line"><small>Budget · Delivery · Warranty</small><button class="link" id="mask">Hide brief</button></div>
+      </div>
+      <details class="space">
+        <summary class="link" style="cursor:pointer;">Advanced configuration &amp; editable extracted brief</summary>
+        <div class="line space"><small>Extract structured requirements and adjust before negotiating.</small><button class="outline" id="extractBtn" type="button">Extract Requirements</button></div>
+        <div class="adv-grid" id="advFields">
+          <div><label class="mini" for="edBudget">Max Budget (INR)</label><input id="edBudget" type="number" min="1000" max="999999" placeholder="45000"></div>
+          <div><label class="mini" for="edDays">Max Delivery (Days)</label><input id="edDays" type="number" min="1" max="365" placeholder="5"></div>
+          <div><label class="mini" for="edYears">Min Warranty (Years)</label><input id="edYears" type="number" min="1" max="10" placeholder="2"></div>
+          <div><label class="mini" for="edObj">Objective</label><input id="edObj" value="Minimize cost"></div>
+        </div>
+      </details>
+      <p id="privacy" class="small" style="margin-top:10px">Demo Mode · Fictional participants · Confidential limits stay private.</p>
+      <button class="primary" id="go" disabled>Negotiate for Me <span>→</span></button>
+      <div role="alert" class="err" id="error"></div>
+    </section>
+
+    <section class="panel pad space">
+      <div class="line"><h2>Seller listings</h2><small id="choose">1 unit each</small></div>
+      <div id="shops"></div>
+      <small>Listed packages are opening terms. Agents can trade price against faster delivery or longer warranty.</small>
+    </section>
+  </div>
+
+  <div id="output">
+    <section class="panel arena" id="idle">
+      <div class="line pad"><h2 id="arenaTitle">Robotic Negotiation Arena</h2><span class="tag" id="status" role="status">Ready</span></div>
+      <div id="network"></div>
+      <div id="robotWrap" class="robot-box" hidden>
+        <div class="robot-lbls"><span>Buyer AI Agent</span><span>Seller AI Agent</span></div>
+        <iframe id="qmArena" src="/static/arena.html" title="TruNego Robotic Negotiation Arena"></iframe>
+      </div>
+      <div class="bottom"><h3 id="info"></h3><p id="desc"></p><button id="skip" class="link space" hidden>Skip playback →</button></div>
+    </section>
+
+    <section class="panel pad" id="result" hidden></section>
+    <section class="panel pad space" id="why" hidden></section>
+    <section class="panel pad space" id="matrix" hidden></section>
+    <section class="panel pad space" id="details" hidden></section>
+    <section class="panel pad space" id="how"><h2>How 3×3 matching works</h2><p class="sub">Coordinated market of isolated bilateral negotiations (not a group chat). The optimizer maximizes total compatible deals, then minimizes total cost, then breaks ties by fewer rounds—preventing double allocation of seller inventory.</p></section>
+  </div>
+</div>
+<p class="foot">TruNego QuickMatch · Demo market with fictional participants · Proposed agreements require explicit consent · No external retailer partnerships claimed.</p>
+</main>
+
+<dialog id="draft"><div id="paper"></div><div class="line"><button class="outline" id="close">Close</button><button class="outline" id="print">Print / Save PDF</button></div></dialog>
+
+<script>
+const $=id=>document.getElementById(id), money=n=>'₹'+Number(n).toLocaleString('en-IN',{maximumFractionDigits:2});
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const API_BASE=location.pathname.startsWith('/quickmatch')?'/api/quickmatch':'';
+const HOSTED=location.pathname.startsWith('/quickmatch');
+let cfg,mode='market',shop=1,result,focusId,busy=false,skip=false,extracted=null;
+const show=(id,on)=>$(id).hidden=!on;
+
+function applyTheme(light){document.documentElement.classList.toggle('light',light);$('themeBtn').textContent=light?'🌙 Dark':'☀️ Light'}
+applyTheme(localStorage.getItem('truwork_theme')==='light');
+$('themeBtn').onclick=()=>{const n=!document.documentElement.classList.contains('light');localStorage.setItem('truwork_theme',n?'light':'dark');applyTheme(n)};
+
+function paintRobots(turns,outcome,buyerLabel,sellerLabel){
+  const f=$('qmArena'), w=f?.contentWindow;
+  if(!HOSTED||!w||typeof w.paintTurns!=='function')return;
+  if(w.document?.body)w.document.body.classList.remove('intro');
+  show('robotWrap',true);
+  w.paintTurns([...turns],outcome||null,{buyer:buyerLabel||'Buyer AI Agent',seller:sellerLabel||'Seller AI Agent'});
+}
+
+function sellers(){
+  $('choose').textContent=mode==='market'?'1 unit each':'Choose one';
+  $('shops').innerHTML=cfg.sellers.map((s,i)=>'<label class="shop '+(mode==='single'&&shop===i?'active':'')+'">'+(mode==='single'?'<input type="radio" name="shop" value="'+i+'" '+(i===shop?'checked':'')+'>':'')+'<span class="avatar a'+i+'">'+s.name[0]+'</span><span><strong>'+s.name+'</strong><small>'+s.days+' days · '+s.years+' yr warranty</small></span><b>'+money(s.ask)+'</b></label>').join('');
+}
+
+function network(){
+  const many=mode==='market', left=many?['You','Mira','Dev']:['You'],right=many?cfg.sellers:[cfg.sellers[shop]], ys=many?[62,132,202]:[132];
+  let g='<svg viewBox="0 0 500 247" role="img" aria-label="Buyers negotiate independently with eligible sellers"><text class="cap" x="34" y="18">BUYERS</text><text class="cap" x="355" y="18">SELLERS</text>';
+  for(const a of ys)for(const b of ys)g+='<path class="track" d="M141 '+a+' C238 '+a+' 262 '+b+' 359 '+b+'"/>';
+  ys.forEach((y,i)=>{for(const l of [true,false]){let x=l?24:359;
+  g+='<rect x="'+x+'" y="'+(y-22)+'" width="117" height="44" rx="11" fill="'+(l?'#20372f':'#253141')+'" stroke="'+(l?'#426055':'#405166')+'"/><circle cx="'+(x+17)+'" cy="'+y+'" r="4" fill="'+(l?'#92efc6':'#a4befa')+'"/><text x="'+(x+30)+'" y="'+(y+5)+'">'+(l?left[i]:right[i].name)+'</text>'}});
+  $('network').innerHTML=g+'</svg>';
+  $('info').textContent=many?'3 buyers · 3 sellers · 9 isolated bilateral pairs':'Buyer AI Agent × '+right[0].name+' AI Agent';
+  $('desc').textContent=many?'Mira and Dev have independent private briefs. Click any cell after completion to inspect & replay in the robotic arena.':'Agents negotiate price, delivery, and warranty within private limits.';
+}
+
+function resetView(){
+  result=null;show('idle',true);show('how',true);for(const id of ['matrix','result','details','why'])show(id,false);
+  $('error').textContent='';$('status').textContent='Ready';
+  $('st1').classList.add('on');$('st2').classList.remove('on');$('st3').classList.remove('on');
+  network();
+}
+
+function setMode(m){
+  mode=m;for(const key of ['market','single']){$(key).classList.toggle('on',m===key);$(key).setAttribute('aria-pressed',String(m===key))}
+  sellers();resetView();
+}
+
+function msg(t,b,s){
+  return '<div class="msg '+t.role+'"><div class="line"><b>'+(t.role==='buyer'?b:s)+' · '+(t.action==='offer'?'Offer':t.action==='accept'?'Accepted':'Walked away')+'</b><small>Round '+t.round+(t.fallback?' · Fallback':'')+'</small></div><p>'+esc(t.message)+'</p>'+(t.explain?'<small class="mint">'+esc(t.explain)+'</small><br>':'')+'<small>'+[t.offer?money(t.offer):null,...Object.values(t.terms).map(esc)].filter(Boolean).join(' · ')+'</small></div>';
+}
+
+function details(id){
+  focusId=id;let r=result.rows.find(x=>x.id===id); if(!r)return;
+  document.querySelectorAll('[data-pair]').forEach(el=>el.classList.toggle('focus',el.dataset.pair===id));
+  show('details',true);
+  let chosen=result.selected.includes(id);
+  if(r.turns.length && HOSTED){
+    show('idle',true);
+    $('status').textContent='Transcript playback';
+    $('info').textContent=(r.buyer==='You'?'Buyer AI Agent':r.buyer)+' × '+r.seller+' ('+(chosen?'Matched':r.status)+')';
+    $('desc').textContent='Replaying completed bilateral transcript on robotic arena (no new negotiation session created).';
+    paintRobots(r.turns,r.status==='deal'?'deal':'no_deal',r.buyer==='You'?'Buyer AI Agent':r.buyer,r.seller+' AI Agent');
+  }
+  $('details').innerHTML='<div class="line"><h2>'+esc(r.buyer)+' × '+esc(r.seller)+'</h2><span class="small">'+(r.rounds?r.rounds+' / 6 rounds':'Pre-check')+'</span></div>'+
+  (r.reason?'<p class="sub">'+esc(r.reason)+'</p>':'<p class="sub">'+money(r.price)+' · '+esc(r.terms.Delivery)+' · '+esc(r.terms.Warranty)+' warranty</p><small>Privacy-safe balance: '+esc(r.balance)+' · Speed: '+r.speed+'/100 · '+(chosen?'Matched':'Unallocated alternative')+'</small>')+
+  (r.turns.length?'<div class="log">'+r.turns.map(t=>msg(t,r.buyer,r.seller)).join('')+'</div><small>'+r.blocked+' drafts blocked by guardrails</small>':'')+
+  (chosen?'<button class="outline space" id="openPair">Review proposed agreement</button>':'');
+  if(chosen)$('openPair').onclick=()=>agreement(r);
+}
+
+function agreement(r){
+  const agr=(result.agreements||[]).find(a=>a.seller_name===r.seller&&(r.buyer==='You'?a.buyer_name==='Demo buyer':a.buyer_name===r.buyer));
+  const line=(label,value)=>'<div class="line"><small>'+label+'</small><strong>'+esc(value)+'</strong></div>';
+  $('paper').innerHTML='<span class="eyebrow">TruNego Proposed Agreement · '+(agr?esc(agr.agreement_uid):'Demo '+result.run)+'</span><h2 class="space">Proposed purchase agreement (v'+(agr?agr.version:1)+')</h2><p>'+esc(result.item)+'</p>'+
+  line('Buyer',r.buyer==='You'?'Demo buyer':r.buyer)+line('Seller',r.seller)+line('Quantity','1 unit')+line('Final price',money(r.price))+line('Delivery within',r.terms.Delivery)+line('Warranty',r.terms.Warranty)+line('Payment terms',agr?agr.payment_terms:'Proposed on mutual consent (demo only)')+line('Timestamp',agr?agr.timestamp:'Just now')+'<p>Pending explicit consent by both parties. This demonstration generates a proposed agreement and does not place an order or charge any user.</p>';
+  $('draft').showModal();
+}
+
+function renderWhy(cmp){
+  if(!cmp){show('why',false);return}
+  show('why',true);
+  const rows=[cmp.lowest_bidding,cmp.initially_compliant,cmp.trunego_negotiated];
+  $('why').innerHTML='<div class="line"><h2>Why TruNego? (Bidding vs. Negotiation)</h2><small>Same initial seller listings</small></div><p class="sub">Negotiation creates new combinations of price, delivery, and warranty through counteroffers.</p><table class="cmp-table"><thead><tr><th>Approach</th><th>Seller</th><th>Price</th><th>Delivery</th><th>Warranty</th><th>Outcome</th></tr></thead><tbody>'+
+  rows.map((x,i)=>'<tr class="'+(i===2&&x.compliant?'hi':'')+'"><td><strong>'+esc(x.label)+'</strong></td><td>'+esc(x.seller)+'</td><td>'+(x.final_price?money(x.final_price):'—')+'</td><td>'+esc(x.delivery)+'</td><td>'+esc(x.warranty)+'</td><td>'+esc(x.outcome)+'</td></tr>').join('')+'</tbody></table>';
+}
+
+function render(r){
+  result=r;show('result',true);show('how',false);
+  $('st2').classList.remove('on');$('st3').classList.add('on');
+  const mine=r.rows.find(x=>x.buyer==='You'&&r.selected.includes(x.id)),selected=r.selected.length;
+  const original=mine?cfg.sellers.find(x=>x.name===mine.seller):null;
+  const fallback=r.rows.some(x=>x.turns.some(t=>t.fallback));
+  const source=r.provider==='mock'?'Offline · Rule-based mock agents':('Live AI provider · '+esc(r.provider));
+  const reasons=r.rows.filter(x=>x.buyer==='You');
+  $('result').innerHTML='<div class="line"><span class="eyebrow">'+source+'</span><span class="chip">'+selected+' / '+(mode==='market'?3:1)+' matched</span></div>'+
+  (mine?'<div class="big">'+money(mine.price)+' <span class="small">with '+esc(mine.seller)+'</span></div><p class="mint">'+money(mine.saved)+' saved vs listed price</p><div class="small space">Delivery &nbsp; '+original.days+' days → <b class="mint">'+esc(mine.terms.Delivery)+'</b> &nbsp; · &nbsp; Warranty &nbsp; '+original.years+' yr → <b class="mint">'+esc(mine.terms.Warranty)+'</b></div><div class="metrics">'+[['Fairness band',mine.balance],['Rounds',mine.rounds+' / 6'],['Efficiency',mine.speed+'/100']].map(a=>'<div class="metric"><small>'+a[0]+'</small><b>'+esc(a[1])+'</b></div>').join('')+'</div><button class="primary" id="agreement">Review recommended agreement <span>→</span></button>':'<h2 class="space">No match for your brief</h2><p class="sub">'+(reasons.some(x=>x.status==='deal')?'A feasible package went to another buyer under the global allocation rule.':'No agreement met all your mandatory conditions. Try adjusting your budget or deadline.')+'</p>')+
+  (fallback?'<p class="err">Some turns used the offline rule-based fallback due to provider availability.</p>':'');
+  if(mine)$('agreement').onclick=()=>agreement(mine);
+  renderWhy(r.comparison);
+  show('matrix',mode==='market');
+  if(mode==='market'){
+    $('matrix').innerHTML='<div class="line"><h2>Buyer–Seller Negotiation Matrix</h2><small>Click any cell to watch &amp; inspect</small></div><table><thead><tr><th></th>'+cfg.sellers.map(s=>'<th>'+esc(s.name)+'</th>').join('')+'</tr></thead><tbody>'+['You','Mira','Dev'].map(b=>'<tr><th>'+esc(b)+'</th>'+r.rows.filter(x=>x.buyer===b).map(x=>{let picked=r.selected.includes(x.id);return '<td><button data-pair="'+x.id+'" class="'+(picked?'chosen':x.price?'':'off')+'">'+(x.price?money(x.price):'—')+'<small>'+(picked?'Matched':x.price?'Alternative':x.status==='ineligible'?'Ineligible':'No deal')+'</small></button></td>'}).join('')+'</tr>').join('')+'</tbody></table><p class="small">Selection criteria: 1) Max compatible deals, 2) Min total cost, 3) Fewer rounds. One unit per seller.</p>';
+    $('matrix').querySelectorAll('button').forEach(el=>el.onclick=()=>details(el.dataset.pair));
+  }
+  details((mine||reasons.find(x=>x.turns.length)||reasons[0]).id);
+}
+
+function mask(hidden){show('goal',!hidden);$('mask').textContent=hidden?'Edit brief':'Hide brief'}
+$('skip').onclick=()=>{skip=true;show('skip',false)};
+
+let liveTurns=[];
+async function event(e){
+  if(e.type==='start'){liveTurns=[];$('status').textContent='Checking pair';$('info').textContent=e.buyer+' × '+e.seller;$('desc').textContent='Checking eligibility…'}
+  if(e.type==='turn'){
+    liveTurns.push(e.turn);
+    $('status').textContent='Live · Round '+e.turn.round+' / 6';
+    $('desc').textContent=(e.turn.role==='buyer'?'Buyer':'Seller')+' — '+e.turn.message;
+    paintRobots(liveTurns,null,'Buyer AI Agent','Seller AI Agent');
+    if(!skip && $('provider').value==='mock'){show('skip',true);await new Promise(r=>setTimeout(r,e.id.startsWith('You-')?420:80))}
+  }
+  if(e.type==='result')render(e);
+  if(e.type==='error')throw Error(e.message);
+}
+
+if(HOSTED){
+  $('extractBtn').onclick=async()=>{
+    $('error').textContent='';
+    try{
+      const r=await fetch(API_BASE+'/extract',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({goal:$('goal').value,use_llm:$('provider').value==='live'})});
+      const d=await r.json();if(!r.ok)throw Error(d.detail||'Check your brief.');
+      extracted=d.requirements;
+      $('edBudget').value=extracted.maximum_budget;$('edDays').value=extracted.maximum_delivery_days;$('edYears').value=extracted.minimum_warranty_years;$('edObj').value=extracted.objective;
+    }catch(e){$('error').textContent=e.message}
+  };
+}
+
+async function start(){
+  if(busy)return;busy=true;skip=false;resetView();mask(true);
+  $('st1').classList.remove('on');$('st2').classList.add('on');
+  const controls=document.querySelectorAll('header select,.tabs button,#shops input,#go,#mask,#reset');
+  controls.forEach(x=>x.disabled=true);$('idle').classList.add('busy');$('status').textContent='Running';$('go').textContent='Negotiating…';
+  if(HOSTED)show('robotWrap',true);
+  try{
+    const payload={goal:$('goal').value,mode,shop,live:$('provider').value==='live'};
+    if(HOSTED&&$('edBudget').value&&$('edDays').value&&$('edYears').value){
+      payload.override={product:'Laptop',maximum_budget:Number($('edBudget').value),maximum_delivery_days:Number($('edDays').value),minimum_warranty_years:Number($('edYears').value),quantity:1,objective:$('edObj').value||'Minimize cost',strict_under:Boolean(extracted?.strict_under)};
+    }
+    const response=await fetch(API_BASE+'/run',{method:'POST',headers:{'Content-Type':'application/json','X-TruNego-Demo':'1'},body:JSON.stringify(payload)});
+    if(!response.ok){const reason=(await response.json()).detail;throw Error(typeof reason==='string'?reason:'Enter a valid buying brief.')}
+    const stream=response.body.pipeThrough(new TextDecoderStream()).getReader();let buf='';
+    while(true){let{done,value}=await stream.read();if(done)break;buf+=value;let lines=buf.split('\n');buf=lines.pop();for(const line of lines)if(line)await event(JSON.parse(line))}
+    if(!result)throw Error('Run interrupted. Retry the negotiation.');
+  }catch(e){resetView();mask(false);$('error').textContent=e.message;$('goal').focus()}
+  finally{show('skip',false);controls.forEach(x=>x.disabled=false);$('go').innerHTML='Negotiate for Me <span>→</span>';$('idle').classList.remove('busy');busy=false}
+}
+
+$('close').onclick=()=>$('draft').close();$('print').onclick=()=>window.print();
+// Live voice-to-text typing (Web Speech API in Chrome/Edge, or Python Gemini /voice fallback)
+(function initVoice(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const btn=$('micBtn');if(!btn)return;
+  let rec=null,listening=false,mediaRec=null,chunks=[];
+  if(SR){
+    btn.onclick=()=>{
+      if(listening){rec.stop();return}
+      rec=new SR();rec.lang='en-IN';rec.interimResults=true;rec.continuous=true;
+      const base=$('goal').value.trim();
+      let finalTxt=base?base+' ':'';
+      rec.onstart=()=>{listening=true;btn.textContent='⏹️ Listening…';$('error').textContent=''};
+      rec.onresult=e=>{
+        let interim='';
+        for(let i=e.resultIndex;i<e.results.length;i++){
+          const tr=e.results[i][0].transcript;
+          if(e.results[i].isFinal)finalTxt+=tr+' ';else interim+=tr;
+        }
+        const combined=(finalTxt+interim).trim();
+        $('goal').value=combined;
+        if(/\bnegotiate for me\b/i.test(combined)){
+          $('goal').value=combined.replace(/\bnegotiate for me\b/gi,'').trim();
+          rec.stop();
+          if(!$('go').disabled)$('go').click();
+        }
+      };
+      rec.onerror=e=>{$('error').textContent='Mic error: '+e.error};
+      rec.onend=()=>{listening=false;btn.textContent='🎙️ Speak'};
+      rec.start();
+    };
+  }else if(HOSTED&&navigator.mediaDevices?.getUserMedia){
+    btn.onclick=async()=>{
+      if(listening){mediaRec.stop();return}
+      try{
+        const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+        chunks=[];mediaRec=new MediaRecorder(stream);
+        mediaRec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+        mediaRec.onstop=async()=>{
+          stream.getTracks().forEach(t=>t.stop());
+          btn.textContent='Transcribing…';
+          const blob=new Blob(chunks,{type:mediaRec.mimeType||'audio/webm'});
+          const reader=new FileReader();
+          reader.onloadend=async()=>{
+            try{
+              const r=await fetch(API_BASE+'/voice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audio_base64:reader.result,mime_type:blob.type||'audio/webm'})});
+              const d=await r.json();if(!r.ok)throw Error(d.detail||'Transcription failed');
+              $('goal').value=d.text;
+            }catch(err){$('error').textContent=err.message}
+            finally{listening=false;btn.textContent='🎙️ Speak'}
+          };
+          reader.readAsDataURL(blob);
+        };
+        listening=true;btn.textContent='⏹️ Stop & Transcribe';mediaRec.start();
+      }catch(err){$('error').textContent='Mic permission denied: '+err.message}
+    };
+  }else{btn.hidden=true}
+})();
+fetch(API_BASE+'/settings').then(res=>res.json()).then(c=>{
+  cfg=c;$('item').textContent=c.item+' · '+$('item').textContent;$('goal').value=c.example;
+  if(c.provider!=='mock')$('provider').add(new Option('Live · '+c.provider,'live'));
+  $('provider').onchange=()=>{resetView();$('privacy').textContent=$('provider').value==='live'?'Live AI mode: sends sample brief to configured LLM provider.':'Demo Mode · Fictional participants · Confidential limits stay private.'};
+  $('single').onclick=()=>setMode('single');$('market').onclick=()=>setMode('market');$('reset').onclick=()=>{$('goal').value=c.example;mask(false);resetView()};
+  $('goal').oninput=resetView;$('shops').onchange=e=>{shop=Number(e.target.value);setMode('single')};$('mask').onclick=()=>mask(!$('goal').hidden);
+  $('go').disabled=false;$('go').onclick=start;setMode('market');
+}).catch(()=>{$('error').textContent='Could not load QuickMatch settings.'});
+</script></body></html>
