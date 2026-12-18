@@ -55,6 +55,9 @@ def _db() -> sqlite3.Connection:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         _conn = sqlite3.connect(path, check_same_thread=False)
         _conn.row_factory = sqlite3.Row
+        if path != ":memory:":
+            _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA foreign_keys=ON")
         _conn.executescript(_SCHEMA)
     return _conn
 
@@ -72,9 +75,12 @@ def _public(row) -> dict:
 
 
 def _new_session(user_id: int) -> str:
+    now = time.time()
+    db = _db()
+    db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
     token = secrets.token_urlsafe(32)
-    _db().execute("INSERT INTO sessions VALUES (?,?,?)",
-                  (_token_hash(token), user_id, time.time() + SESSION_DAYS * 86400))
+    db.execute("INSERT INTO sessions VALUES (?,?,?)",
+               (_token_hash(token), user_id, now + SESSION_DAYS * 86400))
     return token
 
 

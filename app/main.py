@@ -42,15 +42,19 @@ Single-process endpoints (used by the CLI and tests)
   POST /api/live/{id}/move    live mode: send the human seller's move
 """
 import json
+import math
 import random
+import secrets
 import socket
 import threading
+import time
 from html import escape
 from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -137,6 +141,23 @@ def favicon():
     return FileResponse(STATIC / "web" / "favicon.ico")
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    """Ensure non-finite floats (Inf/NaN) in validation errors return 422 JSON instead of 500."""
+    def _clean(v):
+        if isinstance(v, float) and not math.isfinite(v):
+            return str(v)
+        if isinstance(v, Exception):
+            return str(v)
+        if isinstance(v, list):
+            return [_clean(x) for x in v]
+        if isinstance(v, dict):
+            return {k: _clean(val) for k, val in v.items()}
+        return v
+
+    return JSONResponse({"detail": _clean(exc.errors())}, status_code=422)
+
+
 @app.exception_handler(StarletteHTTPException)
 async def not_found_page(request: Request, exc: StarletteHTTPException):
     """People get the 404 page; API calls and scripts keep the JSON error."""
@@ -203,7 +224,7 @@ class RoomCreate(BaseModel):
     template: str = "olx"
     item: str = Field(default="Used MacBook Air M2 (2023)", min_length=1, max_length=120)
     price_label: Optional[str] = Field(default=None, max_length=40)
-    list_price: Optional[float] = Field(default=None, gt=0)
+    list_price: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     terms: Optional[list[str]] = Field(default=None, max_length=MAX_TERMS)
     max_rounds: int = Field(default=8, ge=2, le=20)
     provider: Optional[Literal["mock", "gemini", "groq"]] = None
@@ -213,7 +234,7 @@ class RoomCreate(BaseModel):
 
 class SideSetup(BaseModel):
     mode: Literal["ai", "human"]
-    limit: float = Field(gt=0)
+    limit: float = Field(gt=0, allow_inf_nan=False)
     persona: PersonaKey = "friendly"
     brief: SideBrief = Field(default_factory=SideBrief)
     ready: bool = True
@@ -221,18 +242,18 @@ class SideSetup(BaseModel):
 
 class Decision(BaseModel):
     decision: Literal["approve", "decline", "counter"]
-    offer: Optional[float] = Field(default=None, gt=0)
+    offer: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     message: Optional[str] = Field(default=None, max_length=800)
     terms: dict[str, str] = Field(default_factory=dict)
 
 
 class BriefChanges(BaseModel):
-    limit: Optional[float] = Field(default=None, gt=0)
+    limit: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     goal: Optional[str] = Field(default=None, max_length=400)
-    opening: Optional[float] = Field(default=None, gt=0)
-    target: Optional[float] = Field(default=None, gt=0)
+    opening: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    target: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     priorities: Optional[str] = Field(default=None, max_length=500)
-    flex: Optional[float] = Field(default=None, ge=0)
+    flex: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     approve_deals: Optional[bool] = None
     terms: Optional[dict] = None
 
@@ -288,8 +309,28 @@ class Login(BaseModel):
     password: str = Field(max_length=200)
 
 
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: dict[tuple[str, str], list[float]] = {}
+AUTH_RATE_LIMIT = 15
+AUTH_RATE_WINDOW = 60.0
+
+
+def _check_rate_limit(request: Request, bucket: str, limit: int = AUTH_RATE_LIMIT, window: float = AUTH_RATE_WINDOW) -> None:
+    ip = request.client.host if request.client else "unknown"
+    key = (bucket, ip)
+    now = time.time()
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_BUCKETS.get(key, []) if now - t < window]
+        if len(hits) >= limit:
+            _RATE_BUCKETS[key] = hits
+            raise HTTPException(429, "Too many attempts. Please wait a minute and try again.")
+        hits.append(now)
+        _RATE_BUCKETS[key] = hits
+
+
 @app.post("/api/auth/signup")
 def auth_signup(body: Signup, request: Request, response: Response):
+    _check_rate_limit(request, "signup")
     user, token = _auth_call(store.signup, body.email, body.name, body.password)
     _set_session(request, response, token)
     return {"ok": True, "user": user}
@@ -297,6 +338,7 @@ def auth_signup(body: Signup, request: Request, response: Response):
 
 @app.post("/api/auth/login")
 def auth_login(body: Login, request: Request, response: Response):
+    _check_rate_limit(request, "login")
     user, token = _auth_call(store.login, body.email, body.password)
     _set_session(request, response, token)
     return {"ok": True, "user": user}
@@ -528,7 +570,9 @@ def _with_template(cfg: NegotiationConfig) -> NegotiationConfig:
 
 
 def _require_api_key(x_api_key: Optional[str] = Header(default=None)):
-    if config.SERVICE_API_KEYS and x_api_key not in config.SERVICE_API_KEYS:
+    if config.SERVICE_API_KEYS and (
+        not x_api_key or not any(secrets.compare_digest(x_api_key, k) for k in config.SERVICE_API_KEYS)
+    ):
         raise HTTPException(401, "Missing or wrong X-API-Key")
 
 
@@ -588,6 +632,9 @@ def live_start(body: LiveStart):
     if body.randomize_buyer_limit:  # secret max somewhere around the seller's min
         data["buyer_limit"] = float(round(body.seller_limit * random.uniform(0.95, 1.3) / 500) * 500)
     sid, events = graph.start(data)
+    if len(LIVE_SESSIONS) > 500:
+        for k in [k for k, v in LIVE_SESSIONS.items() if v.get("finished")]:
+            LIVE_SESSIONS.pop(k, None)
     LIVE_SESSIONS[sid] = {"finished": False}
     return _live_payload(sid, list(events))
 
