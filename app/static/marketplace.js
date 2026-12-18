@@ -106,6 +106,20 @@ function stopPolling() {
   }
 }
 
+function applyRoleUI() {
+  const role = STATE.user ? (STATE.profile?.role || "client") : "guest";
+  $("navClient").classList.toggle("hidden", role !== "client");
+  $("navFreelancer").classList.toggle("hidden", role !== "freelancer");
+  $("heroPublish").classList.toggle("hidden", role === "client");
+  if (role === "client" && !$("viewFreelancerDash").classList.contains("hidden")) {
+    notify("Redirected to Client Dashboard.");
+    loadClientDashboard();
+  } else if (role === "freelancer" && !$("viewClientDash").classList.contains("hidden")) {
+    notify("Redirected to Freelancer Dashboard.");
+    loadFreelancerDashboard();
+  }
+}
+
 async function refreshMe() {
   const data = await api("/api/marketplace/me");
   STATE.user = data.user;
@@ -116,6 +130,7 @@ async function refreshMe() {
   } else {
     btn.textContent = "Sign in";
   }
+  applyRoleUI();
 }
 
 // ------------------------------------------------------------ Auth Dialog ---
@@ -159,6 +174,7 @@ $("dlgSubmit").onclick = async () => {
     STATE.currentProject = null;
     stopPolling();
     await refreshMe();
+    await loadServices();
     $("authDialog").close();
     const pid = new URLSearchParams(location.search).get("project");
     if (pid) openProject(Number(pid));
@@ -172,6 +188,7 @@ $("saveRoleBtn").onclick = async () => {
   try {
     await api("/api/marketplace/profile", { body: { role: $("switchRoleSelect").value } });
     await refreshMe();
+    await loadServices();
     $("authDialog").close();
   } catch (e) {
     $("dlgErr").textContent = e.message;
@@ -183,6 +200,7 @@ $("dlgLogoutBtn").onclick = async () => {
   STATE.currentProject = null;
   stopPolling();
   await refreshMe();
+  await loadServices();
   $("authDialog").close();
   showView("viewBrowse");
 };
@@ -212,6 +230,7 @@ async function loadServices() {
     $("servicesGrid").innerHTML = `<div class="panel">No matching services found. Try another search or category.</div>`;
     return;
   }
+  const isFreelancer = STATE.user && STATE.profile?.role === "freelancer";
   $("servicesGrid").innerHTML = services.map((s) => `
     <article class="card">
       <div class="thumb" data-cat="${esc(s.category)}">
@@ -227,7 +246,7 @@ async function loadServices() {
         <p class="hint" style="margin:0;">${esc(s.description.slice(0, 105))}${s.description.length > 105 ? "..." : ""}</p>
         <div class="card-actions">
           <button type="button" class="pill" data-detail="${s.id}">Details</button>
-          <button type="button" class="pill primary" data-neg="${s.id}">Negotiate with TruNego</button>
+          ${isFreelancer ? "" : `<button type="button" class="pill primary" data-neg="${s.id}">Negotiate with TruNego</button>`}
         </div>
       </div>
     </article>
@@ -244,15 +263,16 @@ async function loadServices() {
 async function openServiceDetail(serviceId) {
   const { service: s, freelancer: f } = await api(`/api/marketplace/services/${serviceId}`);
   showView("viewService");
+  const isFreelancer = STATE.user && STATE.profile?.role === "freelancer";
   $("serviceDetailPanel").innerHTML = `
     <span class="badge">${esc(s.category_label)}</span>
     <h2>${esc(s.title)}</h2>
     <p>${esc(s.description)}</p>
     <p><strong>Listed Price:</strong> ${inr(s.base_price)} · <strong>Delivery:</strong> ${s.delivery_days} days · <strong>Revisions:</strong> ${s.revisions} · <strong>Support:</strong> ${s.support_days} days</p>
     ${s.deliverables.length ? `<h4>Deliverables</h4><ul>${s.deliverables.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
-    <button type="button" class="pill primary" id="detailNegBtn">Negotiate with TruNego</button>
+    ${isFreelancer ? `<p class="hint">Switch to a Client account in Account &amp; Role to hire services.</p>` : `<button type="button" class="pill primary" id="detailNegBtn">Negotiate with TruNego</button>`}
   `;
-  $("detailNegBtn").onclick = () => startNegotiation(s.id);
+  if ($("detailNegBtn")) $("detailNegBtn").onclick = () => startNegotiation(s.id);
 
   $("freelancerProfilePanel").innerHTML = `
     <h3>Freelancer Profile</h3>
@@ -870,6 +890,10 @@ function projectRowHtml(p) {
 
 async function loadClientDashboard() {
   if (!STATE.user) return openAuth(false);
+  if (STATE.profile?.role !== "client") {
+    notify("Client Dashboard is restricted to Client accounts.");
+    return loadFreelancerDashboard();
+  }
   showView("viewClientDash");
   const { projects } = await api("/api/marketplace/projects");
   const mine = projects.filter((p) => p.your_role === "client");
@@ -883,6 +907,10 @@ async function loadClientDashboard() {
 
 async function loadFreelancerDashboard() {
   if (!STATE.user) return openAuth(false);
+  if (STATE.profile?.role !== "freelancer") {
+    notify("Freelancer Dashboard is restricted to Freelancer accounts.");
+    return loadClientDashboard();
+  }
   showView("viewFreelancerDash");
   const prof = STATE.profile || {};
   $("pHeadline").value = prof.headline || "";
@@ -968,8 +996,8 @@ $("serviceForm").onsubmit = async (e) => {
   $("svcMsg").textContent = "";
   try {
     if (STATE.profile?.role !== "freelancer") {
-      await api("/api/marketplace/profile", { body: { role: "freelancer" } });
-      await refreshMe();
+      $("svcMsg").textContent = "Only Freelancer accounts can publish services.";
+      return;
     }
     await api("/api/marketplace/services", {
       body: {

@@ -337,3 +337,36 @@ def test_marketplace_shows_functional_timeline_and_no_robotic_arena():
     html = c.get("/marketplace").text
     assert "/static/arena.html" not in html
     assert "Client AI Agent" in html and "Freelancer AI Agent" in html
+
+
+def test_role_navigation_isolation_and_service_ownership():
+    client = _new_user("client", "Client Session")
+    freelancer = _new_user("freelancer", "Freelancer Session")
+    other_fl = _new_user("freelancer", "Other Freelancer")
+
+    # Separate sessions retain their own roles across refresh (/api/marketplace/me)
+    assert client.get("/api/marketplace/me").json()["profile"]["role"] == "client"
+    assert freelancer.get("/api/marketplace/me").json()["profile"]["role"] == "freelancer"
+    assert TestClient(app).get("/api/marketplace/me").json() == {"user": None, "profile": None}
+
+    # Freelancer publishes & manages own service; client & other freelancer cannot
+    svc = freelancer.post("/api/marketplace/services", json={
+        "title": "Role Guarded Service", "category": "web-dev",
+        "description": "Service for role authorization test.",
+        "base_price": 24000, "delivery_days": 7, "revisions": 2, "support_days": 7,
+    }).json()["service"]
+    sid = svc["id"]
+
+    pol = {"unit": "pages", "policy": {"quote": 24000, "floor": 19000, "units": 10, "days": 7, "revisions": 2, "support": 7, "credit": 1000, "extension": 500}}
+    assert client.put(f"/api/freelance/policy/{sid}", json=pol).status_code == 403
+    assert other_fl.put(f"/api/freelance/policy/{sid}", json=pol).status_code == 403
+    assert freelancer.put(f"/api/freelance/policy/{sid}", json=pol).status_code == 200
+    assert client.delete(f"/api/marketplace/services/{sid}").status_code == 403
+    assert other_fl.delete(f"/api/marketplace/services/{sid}").status_code == 404
+    assert freelancer.delete(f"/api/marketplace/services/{sid}").status_code == 200
+
+    # UI script enforces role-based navigation and dashboard guards
+    js = client.get("/static/marketplace.js").text
+    assert "applyRoleUI" in js
+    assert "Freelancer Dashboard is restricted to Freelancer accounts." in js
+    assert "Client Dashboard is restricted to Client accounts." in js
