@@ -176,6 +176,7 @@ def test_document_text_reaches_the_prompt():
 def test_assistant_keyword_scan_without_ai_key(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "mock")
     monkeypatch.setattr(config, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(config, "GEMINI_BACKUP_API_KEYS", [])
     monkeypatch.setattr(config, "GROQ_API_KEY", "")
     text = ("The tenant shall pay a monthly rent of Rs 25,000 by the 5th. A late fee of 2% applies. "
             "The landlord may terminate the lease without notice if rent is unpaid. The tenant must keep the flat clean.")

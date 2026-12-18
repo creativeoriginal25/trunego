@@ -167,7 +167,7 @@ class FallbackClient:
     def complete_json(self, system: str, user: str) -> str:
         errors: list[ProviderError] = []
         now = time.time()
-        usable = [c for c in self.clients if self._down_until.get(c.name, 0) <= now]
+        usable = [c for c in self.clients if self._down_until.get(getattr(c, "cooldown_id", c.name), 0) <= now]
         chain = usable or self.clients  # if all are cooling down, try them anyway
         for client in chain:
             try:
@@ -183,7 +183,7 @@ class FallbackClient:
                 log.warning("LLM %s failed (%s): %s", client.name, e.reason, e)
                 # a per-minute limit (429 without "quota") clears within seconds
                 reason = "rate" if e.reason == "busy" and "429" in str(e) else e.reason
-                self._down_until[client.name] = time.time() + self.COOLDOWN.get(reason, 60)
+                self._down_until[getattr(client, "cooldown_id", client.name)] = time.time() + self.COOLDOWN.get(reason, 60)
                 errors.append(e)
         tried = ", ".join(c.name for c in (usable or self.clients))
         reason = errors[0].reason if errors else "other"
@@ -191,10 +191,15 @@ class FallbackClient:
 
 
 def _clients_for(provider: str) -> list:
-    gemini = [] if not config.GEMINI_API_KEY else [
-        GeminiClient(config.GEMINI_API_KEY, m)
-        for m in dict.fromkeys([config.GEMINI_MODEL, *config.GEMINI_FALLBACK_MODELS])
-    ]
+    gem_keys = list(dict.fromkeys([k for k in [config.GEMINI_API_KEY, *getattr(config, "GEMINI_BACKUP_API_KEYS", [])] if k]))
+    gem_models = list(dict.fromkeys([config.GEMINI_MODEL, *config.GEMINI_FALLBACK_MODELS]))
+    gemini = []
+    for m in gem_models:
+        for idx, k in enumerate(gem_keys):
+            cl = GeminiClient(k, m)
+            if idx > 0:
+                cl.cooldown_id = f"{cl.name}#b{idx}"
+            gemini.append(cl)
     groq = [GroqClient(config.GROQ_API_KEY, config.GROQ_MODEL)] if config.GROQ_API_KEY else []
     first, second = (gemini, groq) if provider == "gemini" else (groq, gemini)
     return first[:1] + (second if config.LLM_CROSS_FALLBACK else []) + first[1:]
@@ -203,7 +208,8 @@ def _clients_for(provider: str) -> list:
 def resolve_provider(requested: Optional[str] = None) -> str:
     """Pick the provider; silently fall back to mock if the API key is missing."""
     p = (requested or config.LLM_PROVIDER or "mock").lower()
-    if p == "gemini" and not config.GEMINI_API_KEY:
+    has_gem = bool(config.GEMINI_API_KEY or getattr(config, "GEMINI_BACKUP_API_KEYS", []))
+    if p == "gemini" and not has_gem:
         log.warning("GEMINI_API_KEY missing -> using mock mode")
         return "mock"
     if p == "groq" and not config.GROQ_API_KEY:

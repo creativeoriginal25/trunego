@@ -1023,7 +1023,7 @@ $("serviceForm").addEventListener("keydown", (e) => {
   }
 });
 
-$("profileForm").addEventListener("keydown", (e) => {
+if ($("profileForm")) $("profileForm").addEventListener("keydown", (e) => {
   if (e.key === "Tab") {
     const profDefaults = {
       pHeadline: "Full-Stack Python & React Developer",

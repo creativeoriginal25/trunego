@@ -3,6 +3,7 @@ import os
 os.environ["TURN_PACE_SECONDS"] = "0"  # tests do not wait between turns
 os.environ["DB_PATH"] = ":memory:"  # accounts and history: a fresh database per test run
 os.environ["LLM_PROVIDER"] = "mock"  # keep automated pytest isolated and offline
+os.environ["GEMINI_BACKUP_API_KEYS"] = ""
 
 
 def signed_in_client():
