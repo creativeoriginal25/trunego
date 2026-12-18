@@ -399,6 +399,21 @@ $("serviceForm").addEventListener("keydown", (e) => {
   }
 });
 
+$("profileForm").addEventListener("keydown", (e) => {
+  if (e.key === "Tab") {
+    const profDefaults = {
+      pHeadline: "Full-Stack Python & React Developer",
+      pSkills: "React, FastAPI, SQLite, UI/UX",
+      pRate: "1500",
+      pBio: "Hackathon-ready full-stack engineer specializing in AI-powered web apps, APIs, and responsive UI.",
+    };
+    Object.entries(profDefaults).forEach(([id, val]) => {
+      const el = $(id);
+      if (el && !el.value) el.value = val;
+    });
+  }
+});
+
 $("briefForm").onsubmit = async (e) => {
   e.preventDefault();
   $("negErr").textContent = "";
