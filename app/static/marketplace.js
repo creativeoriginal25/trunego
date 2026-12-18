@@ -1302,37 +1302,64 @@ $("briefForm").addEventListener("keydown", (e) => {
 });
 
 $("serviceForm").addEventListener("keydown", (e) => {
-  if (e.key === "Tab") {
-    const svcDefaults = {
-      sTitle: "Custom FastAPI & React SaaS MVP",
-      sCat: "web-dev",
-      sPrice: "25000",
-      sDays: "10",
-      sRevs: "3",
-      sSup: "14",
-      sDesc: "Production-ready responsive web application with FastAPI backend, auth, and deployment guide.",
-    };
-    Object.entries(svcDefaults).forEach(([id, val]) => {
-      const el = $(id);
-      if (el && !el.value) el.value = val;
-    });
+  if (e.key !== "Tab") return;
+  if (e.target === $("flNlInput") && !$("flNlInput").value.trim()) {
+    e.preventDefault();
+    $("flNlInput").value = "I build e-commerce websites for ₹25,000. My minimum acceptable fee is ₹19,000, and I deliver within 10 days.";
+    autoExtractFreelancerNl();
+    return;
   }
+  const svcDefaults = {
+    sTitle: "E-Commerce Websites",
+    sCat: "web-dev",
+    sPrice: "25000",
+    sFloor: "19000",
+    sDays: "10",
+    sUnits: "10",
+    sRevs: "2",
+    sSup: "14",
+    sCredit: "1000",
+    sExtension: "500",
+    sCapacity: "2",
+    sPayPref: "50% upfront, 50% on delivery",
+    sDesc: "Production-ready responsive e-commerce website with payment integration and tests.",
+    pHeadline: "Full-Stack Python & React Developer",
+    pSkills: "React, FastAPI, SQLite, UI/UX",
+    pRate: "1500",
+    pBio: "Full-stack engineer specializing in AI-powered web apps, APIs, and responsive UI.",
+  };
+  Object.entries(svcDefaults).forEach(([id, val]) => {
+    const el = $(id);
+    if (el && !el.value) el.value = val;
+  });
 });
 
-if ($("profileForm")) $("profileForm").addEventListener("keydown", (e) => {
-  if (e.key === "Tab") {
-    const profDefaults = {
-      pHeadline: "Full-Stack Python & React Developer",
-      pSkills: "React, FastAPI, SQLite, UI/UX",
-      pRate: "1500",
-      pBio: "Hackathon-ready full-stack engineer specializing in AI-powered web apps, APIs, and responsive UI.",
+if ($("v2BriefDialog")) {
+  $("v2BriefDialog").addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    if (e.target === $("nlBriefInput") && !$("nlBriefInput").value.trim()) {
+      e.preventDefault();
+      $("nlBriefInput").value = "I need a 10-page website under ₹21,000 in 14 days, 7 pages ok, payment gateway compulsory";
+      $("nlExtractBtn")?.click();
+      return;
+    }
+    const v2Defaults = {
+      c2Work: "Responsive e-commerce website",
+      c2Budget: "21000",
+      c2Days: "14",
+      c2Compromise: "Minimum 7 pages acceptable, flexible deadline",
+      c2TargetUnits: "10",
+      c2MinUnits: "7",
+      c2Revs: "2",
+      c2Sup: "7",
+      c2Mandatory: "Payment integration, deployment",
     };
-    Object.entries(profDefaults).forEach(([id, val]) => {
+    Object.entries(v2Defaults).forEach(([id, val]) => {
       const el = $(id);
       if (el && !el.value) el.value = val;
     });
-  }
-});
+  });
+}
 
 $("briefForm").onsubmit = async (e) => {
   e.preventDefault();
@@ -2106,10 +2133,33 @@ if ($("homeNlInput")) {
     _extractTimer = setTimeout(runLiveExtraction, 380);
   });
   $("homeNlInput").addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && !$("homeNlInput").value.trim()) {
+      e.preventDefault();
+      $("homeNlInput").value = "I need an e-commerce website within ₹21,000, delivered in 14 days with payment integration.";
+      autoResizeHomeInput();
+      runLiveExtraction();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       $("homeGoBtn")?.click();
     }
+  });
+}
+
+if ($("liveChipsBar")) {
+  $("liveChipsBar").addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const chipDefaults = {
+      chipProject: "E-commerce website",
+      chipBudget: "21000",
+      chipDeadline: "14",
+      chipFlex: "Payment integration required",
+    };
+    Object.entries(chipDefaults).forEach(([id, val]) => {
+      const el = $(id);
+      if (el && !el.value) el.value = val;
+    });
   });
 }
 
@@ -2282,7 +2332,14 @@ $("ragAskBtn").onclick = async () => {
     $("ragAnswer").textContent = e.message;
   }
 };
-$("ragInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("ragAskBtn").click(); });
+$("ragInput").addEventListener("keydown", (e) => {
+  if (e.key === "Tab" && !$("ragInput").value.trim()) {
+    e.preventDefault();
+    $("ragInput").value = "Which web developers offer services below ₹25,000?";
+    return;
+  }
+  if (e.key === "Enter") $("ragAskBtn").click();
+});
 
 (function initVoice(btnId, inputId, statusId) {
   const btn = $(btnId);
