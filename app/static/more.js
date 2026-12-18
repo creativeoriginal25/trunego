@@ -72,6 +72,9 @@ $("acctLink").addEventListener("click", (e) => {
   if (location.pathname !== "/account" && me) sessionStorage.setItem("trunego.after", location.href);  // come back to this room
 });
 $("authSwitch").onclick = () => authMode(!signingUp);
+["authName", "authEmail", "authPass"].forEach((id) => {
+  $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("authBtn").click(); } });
+});
 $("authBtn").onclick = async () => {
   $("authErr").textContent = "";
   const body = { email: $("authEmail").value.trim(), password: $("authPass").value };
@@ -90,6 +93,20 @@ $("authBtn").onclick = async () => {
 $("logoutBtn").onclick = async () => {
   await jx("/api/auth/logout", {}).catch(() => {});
   USER = null; await refreshUser(); openAccount();
+};
+$("logoutAllBtn").onclick = async () => {
+  await jx("/api/auth/logout-all", {}).catch(() => {});
+  USER = null; await refreshUser(); openAccount();
+};
+$("pwBtn").onclick = async () => {
+  $("dashErr").textContent = $("pwMsg").textContent = "";
+  const current_password = $("curPass").value, new_password = $("newPass").value;
+  if (!current_password || !new_password) { $("dashErr").textContent = "Enter both current and new password."; return; }
+  try {
+    await jx("/api/auth/change-password", { current_password, new_password });
+    $("curPass").value = $("newPass").value = "";
+    $("pwMsg").textContent = "Password updated. Other devices were signed out.";
+  } catch (e) { $("dashErr").textContent = e.message; }
 };
 $("deleteAcct").onclick = async () => {
   if (!await ask("Delete your account?", "This deletes your account, your saved negotiations and their agreements. It can't be undone.", "Delete")) return;

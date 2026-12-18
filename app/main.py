@@ -309,6 +309,11 @@ class Login(BaseModel):
     password: str = Field(max_length=200)
 
 
+class ChangePassword(BaseModel):
+    current_password: str = Field(max_length=200)
+    new_password: str = Field(max_length=200)
+
+
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[tuple[str, str], list[float]] = {}
 AUTH_RATE_LIMIT = 15
@@ -348,6 +353,22 @@ def auth_login(body: Login, request: Request, response: Response):
 def auth_logout(request: Request, response: Response):
     store.logout(request.cookies.get(COOKIE))
     response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout-all")
+def auth_logout_all(request: Request, response: Response):
+    store.logout_all(_need_user(request)["id"])
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/auth/change-password")
+def auth_change_password(body: ChangePassword, request: Request):
+    _check_rate_limit(request, "change_password")
+    user = _need_user(request)
+    _auth_call(store.change_password, user["id"], body.current_password, body.new_password,
+               request.cookies.get(COOKIE))
     return {"ok": True}
 
 

@@ -159,3 +159,35 @@ def test_passwords_are_salted_hashes_and_logout_deletes_session():
         gone = store._db().execute("SELECT 1 FROM sessions WHERE token_hash=?",
                                    (store._token_hash(raw_cookie),)).fetchone()
     assert gone is None
+
+
+def test_whitespace_password_rejected_and_change_password_and_logout_all():
+    _RATE_BUCKETS.clear()
+    c1, c2 = TestClient(app), TestClient(app)
+    email = f"pw{uuid.uuid4().hex[:6]}@example.com"
+    assert c1.post("/api/auth/signup", json={"email": email, "name": "Lokesh", "password": "        "}).status_code == 422
+
+    _signup(c1, email=email, password="old-password-123")
+    assert c2.post("/api/auth/login", json={"email": email, "password": "old-password-123"}).status_code == 200
+
+    # Signed-out change-password rejected
+    assert TestClient(app).post("/api/auth/change-password",
+                                json={"current_password": "old-password-123", "new_password": "new-password-456"}).status_code == 401
+    # Wrong current password -> 401; same password -> 422
+    assert c1.post("/api/auth/change-password",
+                   json={"current_password": "wrong", "new_password": "new-password-456"}).status_code == 401
+    assert c1.post("/api/auth/change-password",
+                   json={"current_password": "old-password-123", "new_password": "old-password-123"}).status_code == 422
+
+    # Valid change keeps c1 signed in, invalidates c2's session, and updates login password
+    assert c1.post("/api/auth/change-password",
+                   json={"current_password": "old-password-123", "new_password": "new-password-456"}).status_code == 200
+    assert c1.get("/api/auth/me").json()["user"]["email"] == email
+    assert c2.get("/api/auth/me").json()["user"] is None
+    assert c2.post("/api/auth/login", json={"email": email, "password": "old-password-123"}).status_code == 401
+    assert c2.post("/api/auth/login", json={"email": email, "password": "new-password-456"}).status_code == 200
+
+    # logout-all invalidates all sessions for that user
+    assert c1.post("/api/auth/logout-all").status_code == 200
+    assert c1.get("/api/auth/me").json()["user"] is None
+    assert c2.get("/api/auth/me").json()["user"] is None

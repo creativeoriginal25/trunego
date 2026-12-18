@@ -84,6 +84,13 @@ def _new_session(user_id: int) -> str:
     return token
 
 
+def _validate_password(password: str) -> None:
+    if len(password) < 8 or not password.strip():
+        raise AuthError(422, "Use a password of at least 8 non-space characters.")
+    if len(password) > 200:
+        raise AuthError(422, "Password is too long (maximum 200 characters).")
+
+
 # ------------------------------------------------------------ accounts ---
 def signup(email: str, name: str, password: str) -> tuple[dict, str]:
     email, name = email.strip().lower(), " ".join(name.split())
@@ -91,8 +98,7 @@ def signup(email: str, name: str, password: str) -> tuple[dict, str]:
         raise AuthError(422, "Enter a valid email address.")
     if not 1 <= len(name) <= 60:
         raise AuthError(422, "Enter your name (up to 60 characters).")
-    if len(password) < 8:
-        raise AuthError(422, "Use a password of at least 8 characters.")
+    _validate_password(password)
     salt = secrets.token_hex(16)
     with _lock:
         db = _db()
@@ -122,6 +128,33 @@ def logout(token: Optional[str]) -> None:
     with _lock:
         _db().execute("DELETE FROM sessions WHERE token_hash=?", (_token_hash(token),))
         _db().commit()
+
+
+def logout_all(user_id: int) -> None:
+    with _lock:
+        _db().execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        _db().commit()
+
+
+def change_password(user_id: int, current_password: str, new_password: str,
+                    keep_token: Optional[str] = None) -> None:
+    _validate_password(new_password)
+    if new_password == current_password:
+        raise AuthError(422, "New password must be different from your current password.")
+    with _lock:
+        db = _db()
+        row = db.execute("SELECT pw_hash, salt FROM users WHERE id=?", (user_id,)).fetchone()
+        if not row or not hmac.compare_digest(row["pw_hash"], _hash_pw(current_password, row["salt"])):
+            raise AuthError(401, "Current password is incorrect.")
+        new_salt = secrets.token_hex(16)
+        db.execute("UPDATE users SET pw_hash=?, salt=? WHERE id=?",
+                   (_hash_pw(new_password, new_salt), new_salt, user_id))
+        if keep_token:
+            db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash!=?",
+                       (user_id, _token_hash(keep_token)))
+        else:
+            db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        db.commit()
 
 
 def user_for(token: Optional[str]) -> Optional[dict]:

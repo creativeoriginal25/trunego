@@ -278,6 +278,10 @@
       <ul class="recs" id="dashPast"></ul>
       <details class="more slim"><summary>Account</summary>
         <p class="hint" id="dashEmail"></p>
+        <label for="curPass">Current password</label><input id="curPass" type="password" maxlength="200" autocomplete="current-password">
+        <label for="newPass">New password</label><input id="newPass" type="password" maxlength="200" autocomplete="new-password" placeholder="At least 8 characters">
+        <div class="row"><button class="pill" id="pwBtn" type="button">Update password</button><button class="pill" id="logoutAllBtn" type="button">Sign out all devices</button></div>
+        <p class="hint" id="pwMsg"></p>
         <button class="plain" id="deleteAcct">Delete my account and history</button>
       </details>
       <p role="alert" class="error" id="dashErr"></p>
