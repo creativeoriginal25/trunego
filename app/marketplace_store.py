@@ -721,6 +721,14 @@ def get_latest_payment_for_project(project_id: int) -> Optional[dict]:
     return _payment_dict(row)
 
 
+def list_payments_for_project(project_id: int) -> list[dict]:
+    init_schema()
+    with store._lock:
+        rows = store._db().execute("SELECT * FROM payments WHERE project_id=? ORDER BY id DESC",
+                                   (project_id,)).fetchall()
+    return [_payment_dict(r) for r in rows]
+
+
 def update_payment_status(order_id: str, status: str, payment_id: Optional[str] = None) -> Optional[dict]:
     now = time.time()
     with store._lock:

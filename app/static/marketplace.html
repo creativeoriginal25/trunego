@@ -260,7 +260,8 @@
             </div>
             <div class="sim-header-actions">
               <button type="button" class="sim-btn-ghost" id="simPauseBtn">Pause</button>
-              <button type="button" class="sim-btn-ghost" id="simInterveneBtn">Intervene</button>
+              <button type="button" class="sim-btn-ghost" id="simTakeControlBtn">Take Control</button>
+              <button type="button" class="sim-btn-ghost" id="simInterveneBtn">Edit Instructions</button>
               <button type="button" class="sim-btn-ghost hidden" id="simResumeBtn">Resume Negotiation</button>
               <button type="button" class="sim-btn-ghost" id="simStopBtn">Stop</button>
               <button type="button" class="sim-link-subtle" id="simDetailsJumpBtn">See negotiation details</button>
@@ -275,7 +276,8 @@
             <div class="sim-side left">
               <div class="sim-agent-label client">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                <span>Client Agent</span>
+                <span>Client</span>
+                <span class="badge ok" id="simClientCtrlBadge">AI Active</span>
               </div>
               <div class="sim-price-hero" id="simClientOffer">—</div>
               <div class="sim-price-sub" id="simClientSub">Current offer</div>
@@ -291,7 +293,8 @@
             <div class="sim-side right">
               <div class="sim-agent-label freelancer">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                <span>Freelancer Agent</span>
+                <span>Freelancer</span>
+                <span class="badge ok" id="simFreelancerCtrlBadge">AI Active</span>
               </div>
               <div class="sim-price-hero" id="simFreelancerAsk">—</div>
               <div class="sim-price-sub" id="simFreelancerSub">Current asking price</div>
@@ -312,6 +315,61 @@
             <div class="sim-chat-stream" id="simChatStream"></div>
             <div class="sim-chat-toggle hidden" id="simChatToggleWrap">
               <button type="button" class="sim-link-subtle" id="simExpandChatBtn">View full conversation</button>
+            </div>
+          </div>
+
+          <!-- STICKY BOTTOM HYBRID CONTROL & MANUAL COMPOSER -->
+          <div class="sim-card sim-hybrid-dock" id="simHybridDock">
+            <div id="simAiDock" class="sim-dock-row">
+              <span class="hint" id="simEscHint">Press <kbd>Esc</kbd> to take manual control.</span>
+              <div class="row" style="gap:8px; flex-wrap:wrap;">
+                <button type="button" class="pill primary" id="simDockTakeControlBtn">Take Control</button>
+                <button type="button" class="pill" id="simDockEditInstBtn">Edit Instructions</button>
+                <button type="button" class="pill" id="simDockMsgOtherBtn">Message Other Party</button>
+              </div>
+            </div>
+
+            <div id="simManualDock" class="hidden">
+              <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+                <span class="badge warn" id="simManualNotice">You are now negotiating manually. Your AI is paused.</span>
+                <button type="button" class="pill" id="simHandBackBtn">Hand Back to AI</button>
+              </div>
+
+              <div id="simOfferBuilder" class="sim-offer-builder hidden">
+                <h4 style="margin:0 0 8px;">Send Structured Counteroffer</h4>
+                <div class="two-col">
+                  <div><label for="moPrice">Proposed Price (INR)</label><input id="moPrice" type="number" min="500"></div>
+                  <div><label for="moDays">Delivery Days</label><input id="moDays" type="number" min="1" max="365"></div>
+                </div>
+                <div class="two-col">
+                  <div><label for="moUnits">Scope Units (pages)</label><input id="moUnits" type="number" min="1" max="200"></div>
+                  <div><label for="moRevs">Revisions</label><input id="moRevs" type="number" min="0" max="30"></div>
+                </div>
+                <div class="two-col">
+                  <div><label for="moSupport">Support Period (days)</label><input id="moSupport" type="number" min="0" max="365"></div>
+                  <div><label for="moScopeNote">Deliverables / Scope Note</label><input id="moScopeNote" maxlength="200" placeholder="e.g. E-commerce website with deployment"></div>
+                </div>
+                <div class="two-col">
+                  <div><label for="moConditions">Additional Conditions (optional)</label><input id="moConditions" maxlength="200"></div>
+                  <div><label for="moMessage">Message with offer</label><input id="moMessage" maxlength="300" placeholder="Explain your counteroffer..."></div>
+                </div>
+                <div class="row" style="margin-top:8px;">
+                  <button type="button" class="pill primary" id="moSendOfferBtn">Send Counteroffer</button>
+                  <button type="button" class="pill" id="moCancelOfferBtn">Cancel</button>
+                </div>
+                <p class="error" id="moErr"></p>
+              </div>
+
+              <form id="simManualMsgForm" class="sim-manual-compose">
+                <textarea id="simManualMsgInput" rows="1" maxlength="1500" placeholder="Type your message or question... (Enter to send, Shift+Enter for newline)"></textarea>
+                <button type="submit" class="pill primary" id="simManualSendBtn">Send</button>
+              </form>
+              <div class="row" style="margin-top:10px; gap:8px; flex-wrap:wrap;">
+                <button type="button" class="pill" id="simMakeOfferBtn">Make Offer</button>
+                <button type="button" class="pill primary hidden" id="simAcceptOfferBtn">Accept Latest Offer</button>
+                <button type="button" class="pill danger" id="simWalkAwayBtn">Walk Away</button>
+              </div>
+              <p class="error" id="simManualErr" style="margin:6px 0 0;"></p>
             </div>
           </div>
         </div>

@@ -699,6 +699,24 @@ function humanActivityLine(view) {
       ? "Paused — waiting for your authorization to proceed."
       : "Waiting for the freelancer's response...";
   }
+  const myRole = view.viewer_role || "client";
+  const myMode = myRole === "client" ? view.client_control_mode : view.freelancer_control_mode;
+  const oppRole = myRole === "client" ? "freelancer" : "client";
+  const oppMode = oppRole === "client" ? view.client_control_mode : view.freelancer_control_mode;
+  const turnOwner = view.turn_owner || "client";
+  if (myMode === "HUMAN" && oppMode === "HUMAN") {
+    return turnOwner === myRole
+      ? "Human-to-Human mode — waiting for your message or counteroffer."
+      : `Human-to-Human mode — waiting for the ${oppRole}...`;
+  }
+  if (myMode === "HUMAN") {
+    return turnOwner === myRole
+      ? "You have taken control. Send a message or counteroffer."
+      : `Waiting for ${oppRole} AI response...`;
+  }
+  if (oppMode === "HUMAN" && turnOwner === oppRole) {
+    return `The ${oppRole} has taken manual control — waiting for their response...`;
+  }
   if (view.status === "RESUMING") return "Owner decision recorded — resuming negotiation...";
   const lastAct = (view.activities || []).slice(-1)[0]?.label || "";
   if (lastAct.includes("Evaluating latest offer (client)")) return "Your agent is reviewing the freelancer's offer...";
@@ -819,18 +837,46 @@ function renderLiveHowHtml(view) {
 
 function renderChatBubbleHtml(t, isFull = false) {
   const isClient = t.role === "client";
-  const who = isClient ? "Client Agent" : "Freelancer Agent";
+  const isHuman = t.execution_mode === "human";
+  const who = isClient
+    ? (isHuman ? "Client (Human)" : "Client AI")
+    : (isHuman ? "Freelancer (Human)" : "Freelancer AI");
+  const when = t.created ? new Date(t.created * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   const changed = Array.isArray(t.changed_terms) && t.changed_terms.length
     ? ` · Adjusted: ${t.changed_terms.join(", ")}`
     : "";
-  const whyLine = `${humanStrategyText(t.strategy)}${changed}${t.decision_summary ? ` — ${t.decision_summary}` : ""}`;
+  const whyLine = isHuman
+    ? (t.decision_summary || "Human counteroffer")
+    : `${humanStrategyText(t.strategy)}${changed}${t.decision_summary ? ` — ${t.decision_summary}` : ""}`;
   return `
-    <div class="sim-bubble-row ${isClient ? "client" : "freelancer"}" data-turn-key="${t.round}-${t.role}">
-      <div class="sim-bubble-meta ${isClient ? "client" : "freelancer"}">${who} · Round ${t.round} · ${esc(humanActionLabel(t.action))}</div>
+    <div class="sim-bubble-row ${isClient ? "client" : "freelancer"}" data-turn-key="${t.round}-${t.role}-${t.id || ''}">
+      <div class="sim-bubble-meta ${isClient ? "client" : "freelancer"}">${who} · Round ${t.round} · ${esc(humanActionLabel(t.action))}${when ? ` · ${when}` : ""}</div>
       <div class="sim-bubble">
         <div>${esc(t.public_message)}</div>
         <div class="sim-bubble-terms">${inr(t.offer_price)} · ${t.scope_units} pages · ${t.delivery_days} days · ${t.revisions} rev</div>
         <div class="sim-bubble-why">${esc(whyLine)}</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderHybridMsgItemHtml(m) {
+  if (m.msg_type === "system") {
+    return `<div class="sim-sys-notice">${esc(m.content)}</div>`;
+  }
+  const isClient = m.role === "client";
+  const isHuman = m.sender_mode === "HUMAN";
+  const who = isClient
+    ? (isHuman ? "Client (Human)" : "Client AI")
+    : (isHuman ? "Freelancer (Human)" : "Freelancer AI");
+  const when = m.created ? new Date(m.created * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  const off = m.offer;
+  return `
+    <div class="sim-bubble-row ${isClient ? "client" : "freelancer"}">
+      <div class="sim-bubble-meta ${isClient ? "client" : "freelancer"}">${who}${when ? ` · ${when}` : ""}</div>
+      <div class="sim-bubble">
+        <div>${esc(m.content)}</div>
+        ${off ? `<div class="sim-bubble-terms">Offer v${off.version}: ${inr(off.price)} · ${off.units} pages · ${off.days}d · ${off.revisions} rev</div>` : ""}
       </div>
     </div>
   `;
@@ -895,10 +941,40 @@ function renderV2Simulator(view) {
   $("simStatusBadge").textContent = humanStatusText(view.status, view.paused, view.viewer_role);
   $("simRoundBadge").textContent = view.round > 0 ? `· Round ${view.round} of ${view.max_rounds}` : "";
 
+  const myRole = view.viewer_role || "client";
+  const cCtrlMode = view.client_control_mode || "AI";
+  const fCtrlMode = view.freelancer_control_mode || "AI";
+  const myCtrlMode = myRole === "client" ? cCtrlMode : fCtrlMode;
+  const turnOwner = view.turn_owner || "client";
+  const turnCtrlMode = turnOwner === "client" ? cCtrlMode : fCtrlMode;
+  STATE.simLastView = view;
+
+  if ($("simClientCtrlBadge")) {
+    $("simClientCtrlBadge").textContent = cCtrlMode === "HUMAN" ? "Manual Control" : "AI Active";
+    $("simClientCtrlBadge").className = `badge ${cCtrlMode === "HUMAN" ? "warn" : "ok"}`;
+  }
+  if ($("simFreelancerCtrlBadge")) {
+    $("simFreelancerCtrlBadge").textContent = fCtrlMode === "HUMAN" ? "Manual Control" : "AI Active";
+    $("simFreelancerCtrlBadge").className = `badge ${fCtrlMode === "HUMAN" ? "warn" : "ok"}`;
+  }
+
   $("simPauseBtn").classList.toggle("hidden", terminal || waitingHil || view.paused);
+  if ($("simTakeControlBtn")) $("simTakeControlBtn").classList.toggle("hidden", terminal || waitingHil || myCtrlMode === "HUMAN");
   if ($("simInterveneBtn")) $("simInterveneBtn").classList.toggle("hidden", terminal);
   $("simResumeBtn").classList.toggle("hidden", terminal || waitingHil || !view.paused);
   $("simStopBtn").classList.toggle("hidden", terminal);
+
+  const hybridDock = $("simHybridDock");
+  if (hybridDock) {
+    hybridDock.classList.toggle("hidden", terminal || waitingHil);
+    if ($("simAiDock")) $("simAiDock").classList.toggle("hidden", myCtrlMode === "HUMAN");
+    if ($("simManualDock")) $("simManualDock").classList.toggle("hidden", myCtrlMode !== "HUMAN");
+    const oppOffer = view.latest_offer && view.latest_offer.by_role !== myRole ? view.latest_offer : null;
+    if ($("simAcceptOfferBtn")) {
+      $("simAcceptOfferBtn").classList.toggle("hidden", !oppOffer);
+      if (oppOffer) $("simAcceptOfferBtn").textContent = `Accept Offer (${inr(oppOffer.price)})`;
+    }
+  }
 
   if ($("simDetailsJumpBtn")) {
     $("simDetailsJumpBtn").onclick = () => {
@@ -1176,14 +1252,15 @@ function renderV2Simulator(view) {
     hilBox.classList.add("hidden");
   }
 
-  // Live activity line + subtle typing indicator (only while actively running)
-  const isActivelyProcessing = !view.paused && ["CREATED", "VALIDATING", "RESUMING", "NEGOTIATING"].includes(view.status);
+  // Live activity line + subtle typing indicator (only when an AI turn is actively running)
+  const isActivelyProcessing = !view.paused && ["CREATED", "VALIDATING", "RESUMING", "NEGOTIATING"].includes(view.status) && turnCtrlMode === "AI";
   if ($("simTypingDots")) $("simTypingDots").classList.toggle("hidden", !isActivelyProcessing);
   if ($("simLiveActivityText")) $("simLiveActivityText").textContent = humanActivityLine(view);
 
-  // Live "How the negotiation is happening" breakdown + Conversational Chat
+  // Live "How the negotiation is happening" breakdown + Merged Conversational Stream
+  const msgs = view.messages || [];
   const liveHowEl = $("simLiveHowWrap");
-  const liveHowKey = `${view.neg_id}:${turns.length}:${(view.activities || []).length}:${view.status}`;
+  const liveHowKey = `${view.neg_id}:${turns.length}:${(view.activities || []).length}:${view.status}:${cCtrlMode}:${fCtrlMode}`;
   if (liveHowEl && liveHowKey !== STATE.simLastLiveHowKey) {
     STATE.simLastLiveHowKey = liveHowKey;
     const html = renderLiveHowHtml(view);
@@ -1191,23 +1268,29 @@ function renderV2Simulator(view) {
     liveHowEl.classList.toggle("hidden", !html);
   }
 
-  // Incremental Conversational Chat (latest 3 turns + toggle for older turns)
-  const chatKey = `${view.neg_id}:${turns.length}:${STATE.simChatExpanded ? 1 : 0}`;
+  // Merged chronological stream of negotiation turns + conversational/system messages
+  const chatKey = `${view.neg_id}:${turns.length}:${msgs.length}:${STATE.simChatExpanded ? 1 : 0}`;
   if (chatKey !== STATE.simLastChatKey && $("simChatStream")) {
     STATE.simLastChatKey = chatKey;
-    if (!turns.length) {
-      $("simChatStream").innerHTML = `<div class="hint" style="padding:8px 0;">Messages will appear here as the AI agents exchange offers.</div>`;
+    const merged = [
+      ...turns.map((t) => ({ kind: "turn", ts: t.created || 0, data: t })),
+      ...msgs.filter((m) => m.msg_type !== "offer").map((m) => ({ kind: "msg", ts: m.created || 0, data: m })),
+    ].sort((a, b) => a.ts - b.ts);
+    if (!merged.length) {
+      $("simChatStream").innerHTML = `<div class="hint" style="padding:8px 0;">Messages will appear here as the negotiation progresses.</div>`;
       $("simChatToggleWrap")?.classList.add("hidden");
     } else {
-      const visibleTurns = STATE.simChatExpanded ? turns : turns.slice(-3);
-      $("simChatStream").innerHTML = visibleTurns.map((t) => renderChatBubbleHtml(t, true)).join("");
-      const hiddenCount = turns.length - visibleTurns.length;
+      const visibleItems = STATE.simChatExpanded ? merged : merged.slice(-5);
+      $("simChatStream").innerHTML = visibleItems.map((it) =>
+        it.kind === "turn" ? renderChatBubbleHtml(it.data, true) : renderHybridMsgItemHtml(it.data)
+      ).join("");
+      const hiddenCount = merged.length - visibleItems.length;
       if ($("simChatToggleWrap") && $("simExpandChatBtn")) {
-        if (turns.length > 3) {
+        if (merged.length > 5) {
           $("simChatToggleWrap").classList.remove("hidden");
           $("simExpandChatBtn").textContent = STATE.simChatExpanded
             ? "Show latest messages"
-            : `View full conversation (${hiddenCount} earlier ${hiddenCount === 1 ? "message" : "messages"})`;
+            : `View full conversation (${hiddenCount} earlier)`;
           $("simExpandChatBtn").onclick = () => {
             STATE.simChatExpanded = !STATE.simChatExpanded;
             STATE.simLastChatKey = "";
@@ -1787,7 +1870,8 @@ if ($("simInterveneBtn")) {
       <label for="ivText">Tell your AI what to do differently…</label>
       <input id="ivText" maxlength="300" value="${esc(b.human_instruction || "")}" placeholder="e.g. Do not increase my budget. Try reducing optional pages.">
       <div class="row" style="margin-top:10px;">
-        <button type="button" class="pill primary" id="ivSaveResumeBtn">Save &amp; Resume Negotiation</button>
+        <button type="button" class="pill primary" id="ivSaveResumeBtn">Save &amp; Resume AI</button>
+        <button type="button" class="pill" id="ivSaveManualBtn">Save &amp; Continue Manually</button>
         <button type="button" class="pill" id="ivCancelBtn">Cancel Changes</button>
       </div>
       <p class="error" id="ivErr"></p>
@@ -1805,7 +1889,8 @@ if ($("simInterveneBtn")) {
       <label for="ivText">Tell your AI what to do differently…</label>
       <input id="ivText" maxlength="300" value="${esc(b.human_instruction || "")}" placeholder="e.g. Offer longer delivery instead of reducing my fee.">
       <div class="row" style="margin-top:10px;">
-        <button type="button" class="pill primary" id="ivSaveResumeBtn">Save &amp; Resume Negotiation</button>
+        <button type="button" class="pill primary" id="ivSaveResumeBtn">Save &amp; Resume AI</button>
+        <button type="button" class="pill" id="ivSaveManualBtn">Save &amp; Continue Manually</button>
         <button type="button" class="pill" id="ivCancelBtn">Cancel Changes</button>
       </div>
       <p class="error" id="ivErr"></p>
@@ -1817,7 +1902,7 @@ if ($("simInterveneBtn")) {
       renderV2Simulator(resView);
       startV2Stream(STATE.currentNegId);
     };
-    $("ivSaveResumeBtn").onclick = async () => {
+    const submitIntervene = async (resumeAi) => {
       $("ivErr").textContent = "";
       try {
         const body = isClient ? {
@@ -1826,25 +1911,232 @@ if ($("simInterveneBtn")) {
           min_units: Number($("ivMinUnits").value),
           priority: $("ivPriority").value,
           instruction_text: $("ivText").value,
+          resume_ai: resumeAi,
         } : {
           quote: Number($("ivQuote").value),
           floor: Number($("ivFloor").value),
           days: Number($("ivFlDays").value),
           support: Number($("ivFlSupport").value),
           instruction_text: $("ivText").value,
+          resume_ai: resumeAi,
         };
         const updated = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/intervene`, { body });
         box.classList.add("hidden");
         STATE.simLastLiveHowKey = "";
         renderV2Simulator(updated);
         startV2Stream(STATE.currentNegId);
-        notify("Updated instructions saved & negotiation resumed.");
+        notify(resumeAi ? "Updated instructions saved & AI resumed." : "Instructions saved; continuing manually.");
       } catch (e) {
         $("ivErr").textContent = e.message;
       }
     };
+    $("ivSaveResumeBtn").onclick = () => submitIntervene(true);
+    $("ivSaveManualBtn").onclick = () => submitIntervene(false);
   };
 }
+
+let _takingControlLock = false;
+async function triggerTakeControl() {
+  if (!STATE.currentNegId || _takingControlLock) return;
+  const v = STATE.simLastView;
+  if (!v) return;
+  const myRole = v.viewer_role || "client";
+  const myMode = myRole === "client" ? v.client_control_mode : v.freelancer_control_mode;
+  if (myMode === "HUMAN" || V2_TERMINAL_STATUSES.has(v.status) || ["PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER"].includes(v.status)) {
+    return;
+  }
+  _takingControlLock = true;
+  try {
+    const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/take-control`, { method: "POST" });
+    STATE.simLastLiveHowKey = "";
+    STATE.simLastChatKey = "";
+    renderV2Simulator(view);
+    notify("You are now negotiating manually. Your AI is paused.");
+    $("simManualMsgInput")?.focus();
+  } catch (e) {
+    notify(e.message || "Could not take manual control.", "warn");
+  } finally {
+    _takingControlLock = false;
+  }
+}
+
+if ($("simTakeControlBtn")) $("simTakeControlBtn").onclick = triggerTakeControl;
+if ($("simDockTakeControlBtn")) $("simDockTakeControlBtn").onclick = triggerTakeControl;
+if ($("simDockEditInstBtn")) $("simDockEditInstBtn").onclick = () => $("simInterveneBtn")?.click();
+if ($("simDockMsgOtherBtn")) {
+  $("simDockMsgOtherBtn").onclick = () => {
+    const v = STATE.simLastView;
+    if (!v) return;
+    openDirectChat({ serviceId: v.service_id, projectId: v.project_id, negId: v.neg_id });
+  };
+}
+
+if ($("simHandBackBtn")) {
+  $("simHandBackBtn").onclick = async () => {
+    if (!STATE.currentNegId) return;
+    $("simHandBackBtn").disabled = true;
+    try {
+      const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/hand-back`, { body: { sync: false } });
+      $("simOfferBuilder")?.classList.add("hidden");
+      STATE.simLastLiveHowKey = "";
+      STATE.simLastChatKey = "";
+      renderV2Simulator(view);
+      startV2Stream(STATE.currentNegId);
+      notify("Your AI agent has resumed negotiation.");
+    } catch (e) {
+      notify(e.message || "Could not hand back to AI.", "warn");
+    } finally {
+      $("simHandBackBtn").disabled = false;
+    }
+  };
+}
+
+if ($("simMakeOfferBtn")) {
+  $("simMakeOfferBtn").onclick = () => {
+    const b = $("simOfferBuilder");
+    if (!b) return;
+    const isOpening = b.classList.contains("hidden");
+    b.classList.toggle("hidden");
+    if (isOpening && STATE.simLastView) {
+      const v = STATE.simLastView;
+      const off = v.latest_offer || {};
+      if ($("moPrice")) $("moPrice").value = off.price || v.listed_price || 22000;
+      if ($("moDays")) $("moDays").value = off.days || 14;
+      if ($("moUnits")) $("moUnits").value = off.units || 10;
+      if ($("moRevs")) $("moRevs").value = off.revisions ?? 2;
+      if ($("moSupport")) $("moSupport").value = off.support ?? 14;
+      if ($("moScopeNote")) $("moScopeNote").value = off.scope_note || v.service_title || "";
+      if ($("moErr")) $("moErr").textContent = "";
+      $("moPrice")?.focus();
+    }
+  };
+}
+if ($("moCancelOfferBtn")) {
+  $("moCancelOfferBtn").onclick = () => $("simOfferBuilder")?.classList.add("hidden");
+}
+
+if ($("moSendOfferBtn")) {
+  $("moSendOfferBtn").onclick = async () => {
+    if (!STATE.currentNegId) return;
+    $("moErr").textContent = "";
+    $("moSendOfferBtn").disabled = true;
+    try {
+      const cid = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/manual-offer`, {
+        body: {
+          offer_price: Number($("moPrice").value),
+          delivery_days: Number($("moDays").value),
+          scope_units: Number($("moUnits").value),
+          revisions: Number($("moRevs").value),
+          support_days: Number($("moSupport").value),
+          scope_note: $("moScopeNote").value,
+          conditions: $("moConditions").value,
+          message: $("moMessage").value,
+          client_msg_id: cid,
+          sync: false,
+        },
+      });
+      $("simOfferBuilder")?.classList.add("hidden");
+      if ($("moMessage")) $("moMessage").value = "";
+      STATE.simLastLiveHowKey = "";
+      STATE.simLastChatKey = "";
+      renderV2Simulator(view);
+      startV2Stream(STATE.currentNegId);
+      notify("Counteroffer submitted.");
+    } catch (e) {
+      $("moErr").textContent = e.message;
+    } finally {
+      $("moSendOfferBtn").disabled = false;
+    }
+  };
+}
+
+if ($("simManualMsgInput")) {
+  $("simManualMsgInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("simManualMsgForm")?.requestSubmit();
+    }
+  });
+}
+if ($("simManualMsgForm")) {
+  $("simManualMsgForm").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!STATE.currentNegId) return;
+    const txt = ($("simManualMsgInput")?.value || "").trim();
+    if (!txt) return;
+    $("simManualErr").textContent = "";
+    $("simManualSendBtn").disabled = true;
+    try {
+      const cid = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/manual-message`, {
+        body: { message: txt, client_msg_id: cid },
+      });
+      $("simManualMsgInput").value = "";
+      STATE.simLastChatKey = "";
+      renderV2Simulator(view);
+    } catch (err) {
+      $("simManualErr").textContent = err.message;
+    } finally {
+      $("simManualSendBtn").disabled = false;
+    }
+  };
+}
+
+if ($("simAcceptOfferBtn")) {
+  $("simAcceptOfferBtn").onclick = async () => {
+    if (!STATE.currentNegId || !STATE.simLastView) return;
+    $("simManualErr").textContent = "";
+    $("simAcceptOfferBtn").disabled = true;
+    try {
+      const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/accept-offer`, {
+        body: { offer_version: STATE.simLastView.offer_version },
+      });
+      STATE.simLastLiveHowKey = "";
+      STATE.simLastChatKey = "";
+      renderV2Simulator(view);
+      notify("Offer accepted! Proposal is ready for approval.");
+    } catch (e) {
+      $("simManualErr").textContent = e.message;
+      try {
+        const fresh = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}`);
+        renderV2Simulator(fresh);
+      } catch { /* ignore */ }
+    } finally {
+      $("simAcceptOfferBtn").disabled = false;
+    }
+  };
+}
+
+if ($("simWalkAwayBtn")) {
+  $("simWalkAwayBtn").onclick = async () => {
+    if (!STATE.currentNegId) return;
+    try {
+      const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/walk-away`, { body: {} });
+      renderV2Simulator(view);
+    } catch (e) {
+      $("simManualErr").textContent = e.message;
+    }
+  };
+}
+
+// Escape -> Take Control (only when simulator active, AI mode, no dialog/dropdown/input focused, no IME)
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.isComposing) return;
+  const simEl = $("viewSimulator");
+  if (!simEl || simEl.classList.contains("hidden")) return;
+  if (document.querySelector("dialog[open], details[open].nav-more")) return;
+  const ae = document.activeElement;
+  if (ae && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName)) return;
+  const v = STATE.simLastView;
+  if (!v) return;
+  const myRole = v.viewer_role || "client";
+  const myMode = myRole === "client" ? v.client_control_mode : v.freelancer_control_mode;
+  if (myMode === "AI" && !V2_TERMINAL_STATUSES.has(v.status) && !["PROPOSAL_READY", "APPROVED", "AGREEMENT_GENERATED", "SIGNED", "PAYMENT_PENDING", "PROJECT_CONFIRMED", "WAITING_FOR_CLIENT", "WAITING_FOR_FREELANCER"].includes(v.status)) {
+    e.preventDefault();
+    triggerTakeControl();
+  }
+});
 $("simResumeBtn").onclick = async () => {
   if (!STATE.currentNegId) return;
   const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/resume`, { method: "POST" });
@@ -1983,8 +2275,12 @@ function _projSig(p) {
     p.freelancer_deal_approved,
     p.agreement?.version,
     p.agreement?.status,
+    p.agreement?.client_approved,
+    p.agreement?.freelancer_approved,
     p.agreement?.signatures?.length || 0,
+    p.last_accepted_agreement?.version,
     p.payment?.status,
+    (p.payment_history || []).length,
   ].join("|");
 }
 
@@ -2349,6 +2645,10 @@ function renderAgreementSection(p) {
   const agr = p.agreement;
   $("agreementSection").classList.toggle("hidden", !agr);
   if (!agr) return;
+
+  const wasHistoryOpen = Boolean($("accAgrHistory")?.open);
+  const wasTechOpen = Boolean($("accAgrTech")?.open);
+
   const c = agr.content;
   const myRole = p.your_role;
   const isPaid = ["payment_verified", "project_confirmed"].includes(p.status);
@@ -2357,135 +2657,239 @@ function renderAgreementSection(p) {
   const alreadySigned = agr.signatures.some((s) => s.user_id === STATE.user?.id);
   const diffs = Array.isArray(agr.diff) ? agr.diff : [];
   const resp = c.responsibilities || {};
+  const customClauses = Array.isArray(c.custom_clauses) ? c.custom_clauses.filter((x) => String(x || "").trim()) : [];
+  const lastAccepted = p.last_accepted_agreement || null;
+  const paymentHist = Array.isArray(p.payment_history) ? p.payment_history : [];
 
   const statusBadge =
     agr.status === "signed" ? { cls: "ok", text: "Signed by both parties" } :
-    agr.status === "pending_approval" ? { cls: "warn", text: "Awaiting review" } :
-    agr.status === "rejected" ? { cls: "err", text: "Revision declined" } :
-    { cls: "warn", text: "Approved · Awaiting signatures" };
+    agr.status === "pending_approval" ? { cls: "warn", text: "Revision awaiting approval" } :
+    agr.status === "rejected" ? { cls: "err", text: "Proposed revision declined" } :
+    { cls: "warn", text: "Ready to approve & sign" };
+
+  const editBaseContent = (agr.status === "rejected" && lastAccepted?.content) ? lastAccepted.content : c;
+  const editBaseResp = editBaseContent.responsibilities || {};
+  const editBaseClauses = Array.isArray(editBaseContent.custom_clauses)
+    ? editBaseContent.custom_clauses.filter((x) => String(x || "").trim())
+    : [];
 
   $("agreementSection").innerHTML = `
     <div class="row" style="justify-content: space-between; align-items:flex-start;">
       <div>
-        <h3 style="margin:0;">Project Agreement (${esc(c.agreement_uid)})</h3>
+        <h3 style="margin:0;">Electronic Project Agreement</h3>
         <p class="hint" style="margin:4px 0 0;">Version ${agr.version} · ${esc(statusBadge.text)}${agr.proposed_by_name ? ` · Proposed by ${esc(agr.proposed_by_name)}` : ""}</p>
       </div>
       <span class="badge ${statusBadge.cls}">${esc(statusBadge.text)}</span>
     </div>
 
-    <p class="hint" style="margin-top:8px;">${esc(c.disclaimer)}</p>
-    <p><strong>Client:</strong> ${esc(c.client.name)} · <strong>Freelancer:</strong> ${esc(c.freelancer.name)} · <strong>Final Agreed Amount:</strong> <strong>${inr(c.final_amount_inr)}</strong></p>
+    <div class="agr-summary-grid">
+      <div class="agr-summary-item"><span class="lbl">Agreed Price</span><strong>${inr(c.final_amount_inr)}</strong></div>
+      <div class="agr-summary-item"><span class="lbl">Parties</span><strong>${esc(c.client.name)} &amp; ${esc(c.freelancer.name)}</strong></div>
+      <div class="agr-summary-item"><span class="lbl">Delivery Deadline</span><strong>${esc(c.delivery_deadline)}</strong></div>
+      <div class="agr-summary-item"><span class="lbl">Start Date</span><strong>${esc(c.start_date || "Upon signing")}</strong></div>
+      <div class="agr-summary-item"><span class="lbl">Revisions</span><strong>${esc(c.revisions)}</strong></div>
+      <div class="agr-summary-item"><span class="lbl">Support Period</span><strong>${esc(c.support_period)}</strong></div>
+    </div>
 
-    ${agr.status === "pending_approval" && diffs.length ? `
+    <div class="agr-summary-grid" style="grid-template-columns:1fr;">
+      <div class="agr-summary-item"><span class="lbl">Project &amp; Scope</span><div><strong>${esc(c.project_title)}</strong> — ${esc(c.scope_of_work || c.scope_and_deliverables)}</div></div>
+      <div class="agr-summary-item"><span class="lbl">Deliverables</span><div>${esc(c.deliverables || c.scope_and_deliverables)}</div></div>
+      <div class="agr-summary-item"><span class="lbl">Milestones &amp; Payment Terms</span><div>${esc(c.payment_milestones || c.payment_terms)} · <span class="hint">${esc(c.payment_terms)}</span></div></div>
+      <div class="agr-summary-item"><span class="lbl">Responsibilities</span><div><strong>Client:</strong> ${esc(resp.client || "")}<br><strong>Freelancer:</strong> ${esc(resp.freelancer || "")}</div></div>
+      <div class="agr-summary-item"><span class="lbl">Cancellation &amp; Conditions</span><div>${esc(c.cancellation_terms)}${c.additional_conditions && c.additional_conditions !== "None" ? `<br><strong>Additional Conditions:</strong> ${esc(c.additional_conditions)}` : ""}</div></div>
+      ${customClauses.length ? `
+        <div class="agr-summary-item">
+          <span class="lbl">Additional Custom Clauses</span>
+          <ul style="margin:4px 0 0; padding-left:18px;">
+            ${customClauses.map((cl) => `<li>${esc(cl)}</li>`).join("")}
+          </ul>
+        </div>
+      ` : ""}
+    </div>
+
+    ${agr.status === "pending_approval" ? `
       <div class="agr-diff-box">
         <strong>${esc(agr.proposed_by_name || "Other party")} proposed changes to your agreement (v${agr.version}):</strong>
-        <table class="sim-rounds-table" style="margin-top:8px;">
-          <thead><tr><th>Field</th><th>Previous</th><th>Proposed</th></tr></thead>
-          <tbody>
-            ${diffs.map((d) => `
-              <tr>
-                <td><strong>${esc(d.label)}</strong></td>
-                <td style="color:var(--subtle);">${esc(d.previous)}</td>
-                <td style="color:var(--won); font-weight:600;">${esc(d.proposed)}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
+        ${diffs.length ? `
+          <table class="sim-rounds-table" style="margin-top:8px;">
+            <thead><tr><th>Term</th><th>Previous</th><th>Proposed</th></tr></thead>
+            <tbody>
+              ${diffs.map((d) => `
+                <tr>
+                  <td><strong>${esc(d.label)}</strong></td>
+                  <td style="color:var(--subtle);">${esc(d.previous)}</td>
+                  <td style="color:var(--won); font-weight:600;">${esc(d.proposed)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        ` : `<p class="hint" style="margin:6px 0 0;">Review the proposed terms above.</p>`}
+        ${!myApproved ? `
+          <div class="row" style="margin-top:12px; gap:8px;">
+            <button type="button" class="pill primary" id="agrApproveRevBtn">Approve Changes (v${agr.version})</button>
+            <button type="button" class="pill" id="agrCounterRevBtn">Counter Changes</button>
+            <button type="button" class="pill danger" id="agrRejectRevBtn">Reject Changes</button>
+          </div>
+        ` : `<p class="hint" style="margin:8px 0 0;">You approved v${agr.version}. Waiting for the other party to approve or counter.</p>`}
       </div>
     ` : ""}
 
-    <ul class="agr-summary-list">
-      <li><strong>Title:</strong> ${esc(c.project_title)}</li>
-      <li><strong>Description:</strong> ${esc(c.project_description)}</li>
-      <li><strong>Scope of Work:</strong> ${esc(c.scope_of_work || c.scope_and_deliverables)}</li>
-      <li><strong>Deliverables:</strong> ${esc(c.deliverables || c.scope_and_deliverables)}</li>
-      <li><strong>Start Date:</strong> ${esc(c.start_date || "Upon signing")} · <strong>Delivery Deadline:</strong> ${esc(c.delivery_deadline)}</li>
-      <li><strong>Revisions:</strong> ${esc(c.revisions)} · <strong>Support Period:</strong> ${esc(c.support_period)}</li>
-      <li><strong>Payment Terms:</strong> ${esc(c.payment_terms)}</li>
-      <li><strong>Milestones:</strong> ${esc(c.payment_milestones || c.payment_terms)}</li>
-      <li><strong>Client Responsibilities:</strong> ${esc(resp.client || "")}</li>
-      <li><strong>Freelancer Responsibilities:</strong> ${esc(resp.freelancer || "")}</li>
-      <li><strong>Cancellation Terms:</strong> ${esc(c.cancellation_terms)}</li>
-      <li><strong>Additional Conditions:</strong> ${esc(c.additional_conditions || "None")}</li>
-    </ul>
+    ${agr.status === "rejected" ? `
+      <div class="agr-diff-box" style="border-color:rgba(248,113,113,0.45);">
+        <strong>Proposed revision v${agr.version} was declined.</strong>
+        <p class="hint" style="margin:4px 0 0;">${esc(agr.rejection_reason || "Changes declined.")}${lastAccepted ? ` Version ${lastAccepted.version} (${inr(lastAccepted.content.final_amount_inr)}) remains your last accepted agreement.` : ""}</p>
+      </div>
+    ` : ""}
 
-    <p class="hint">SHA-256 Content Hash: <code>${esc(agr.content_hash)}</code></p>
-    <div class="row" style="margin-bottom: 12px;">
+    <div class="row" style="margin: 12px 0;">
       <span class="badge ${agr.client_approved !== false ? "ok" : "warn"}">Client Review: ${agr.client_approved !== false ? "Approved" : "Pending"}</span>
       <span class="badge ${agr.freelancer_approved !== false ? "ok" : "warn"}">Freelancer Review: ${agr.freelancer_approved !== false ? "Approved" : "Pending"}</span>
       ${agr.signatures.map((s) => `<span class="badge ok">${esc(s.role)} Signed: ${esc(s.typed_name)}</span>`).join("")}
     </div>
 
-    <div class="row" style="gap:8px; flex-wrap:wrap;">
-      ${!isPaid ? `<button type="button" class="pill" id="agrEditToggleBtn">Edit Agreement</button>` : ""}
-      ${agr.status === "pending_approval" && !myApproved ? `
-        <button type="button" class="pill primary" id="agrApproveRevBtn">Approve Changes (v${agr.version})</button>
-        <button type="button" class="pill danger" id="agrRejectRevBtn">Reject Changes</button>
-      ` : ""}
-      <button type="button" class="pill" id="agrHistoryBtn">View Version History</button>
-      <button type="button" class="pill" id="agrMsgOtherBtn">Message Other Party</button>
-      <a class="pill" href="/api/marketplace/projects/${p.id}/agreement.pdf" target="_blank">Download PDF</a>
-    </div>
-    <p class="error" id="agrRevErr"></p>
-
-    <form id="agrEditForm" class="hidden" style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border);">
-      <h4 style="margin:0 0 8px;">Propose Agreement Changes (creates v${agr.version + 1} for mutual approval)</h4>
-      <div class="two-col">
-        <div><label for="agrFTitle">Project Title</label><input id="agrFTitle" value="${esc(c.project_title)}"></div>
-        <div><label for="agrFAmount">Final Agreed Amount (INR)</label><input id="agrFAmount" type="number" min="500" value="${Number(c.final_amount_inr || 0)}"></div>
-      </div>
-      <label for="agrFDesc">Project Description</label>
-      <input id="agrFDesc" value="${esc(c.project_description)}">
-      <div class="two-col">
-        <div><label for="agrFScope">Scope of Work</label><input id="agrFScope" value="${esc(c.scope_of_work || c.scope_and_deliverables)}"></div>
-        <div><label for="agrFDeliv">Deliverables</label><input id="agrFDeliv" value="${esc(c.deliverables || c.scope_and_deliverables)}"></div>
-      </div>
-      <div class="two-col">
-        <div><label for="agrFStart">Start Date</label><input id="agrFStart" value="${esc(c.start_date || "")}"></div>
-        <div><label for="agrFDeadline">Delivery Deadline</label><input id="agrFDeadline" value="${esc(c.delivery_deadline)}"></div>
-      </div>
-      <div class="two-col">
-        <div><label for="agrFRevs">Number of Revisions</label><input id="agrFRevs" value="${esc(c.revisions)}"></div>
-        <div><label for="agrFSup">Support Period</label><input id="agrFSup" value="${esc(c.support_period)}"></div>
-      </div>
-      <div class="two-col">
-        <div><label for="agrFPay">Payment Terms</label><input id="agrFPay" value="${esc(c.payment_terms)}"></div>
-        <div><label for="agrFMiles">Payment Milestones</label><input id="agrFMiles" value="${esc(c.payment_milestones || "")}"></div>
-      </div>
-      <div class="two-col">
-        <div><label for="agrFCResp">Client Responsibilities</label><input id="agrFCResp" value="${esc(resp.client || "")}"></div>
-        <div><label for="agrFFResp">Freelancer Responsibilities</label><input id="agrFFResp" value="${esc(resp.freelancer || "")}"></div>
-      </div>
-      <div class="two-col">
-        <div><label for="agrFCancel">Cancellation Terms</label><input id="agrFCancel" value="${esc(c.cancellation_terms)}"></div>
-        <div><label for="agrFCond">Additional Conditions</label><input id="agrFCond" value="${esc(c.additional_conditions || "None")}"></div>
-      </div>
-      <div class="row" style="margin-top:10px;">
-        <button type="submit" class="pill primary" id="agrProposeBtn">Propose Changes</button>
-        <button type="button" class="pill" id="agrCancelEditBtn">Cancel</button>
-      </div>
-    </form>
-
-    <div id="agrHistoryWrap" class="hidden" style="margin-top:12px;"></div>
-
     ${bothApproved && !alreadySigned && agr.status === "pending_signatures" ? `
-      <div style="margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px;">
-        <label for="sigName">Type your full name as electronic signature</label>
+      <div style="margin: 14px 0; padding: 16px; border-radius:14px; background:var(--surface-2); border: 1px solid var(--border-strong);">
+        <label for="sigName" style="margin-top:0;">Type your full name to sign electronically</label>
         <input id="sigName" maxlength="80" value="${esc(STATE.user?.name || "")}">
         <label class="row" style="margin-top: 8px; cursor: pointer;">
           <input id="sigConsent" type="checkbox" style="width:auto;"> I review and agree to this in-app electronic agreement (v${agr.version}).
         </label>
-        <button type="button" class="pill primary" id="signAgrBtn" style="margin-top: 10px;">Sign Electronic Agreement</button>
+        <div class="row" style="margin-top: 12px; gap:10px;">
+          <button type="button" class="pill primary" id="signAgrBtn">Approve &amp; Sign Agreement</button>
+          ${!isPaid ? `<button type="button" class="pill" id="agrEditToggleBtn">Customize Agreement</button>` : ""}
+          <button type="button" class="pill" id="agrMsgOtherBtn">Message Other Party</button>
+          <a class="pill" href="/api/marketplace/projects/${p.id}/agreement.pdf" target="_blank">Download PDF</a>
+        </div>
         <p class="error" id="agrErr"></p>
-      </div>` : (agr.status === "pending_approval" ? `<p class="hint" style="margin-top:10px;">Signing is locked until both participants approve Agreement v${agr.version}.</p>` : "")}
+      </div>
+    ` : `
+      <div class="row" style="gap:8px; flex-wrap:wrap; margin-top:12px;">
+        ${agr.status === "signed" ? `<span class="badge ok">Finalized &amp; signed by both parties</span>` : ""}
+        ${alreadySigned && agr.status === "pending_signatures" ? `<span class="hint">Your signature is recorded. Waiting for the other participant to sign.</span>` : ""}
+        ${agr.status === "pending_approval" ? `<span class="hint">Signing is locked until both participants approve v${agr.version}.</span>` : ""}
+        ${!isPaid ? `<button type="button" class="pill" id="agrEditToggleBtn">Customize Agreement</button>` : ""}
+        <button type="button" class="pill" id="agrMsgOtherBtn">Message Other Party</button>
+        <a class="pill" href="/api/marketplace/projects/${p.id}/agreement.pdf" target="_blank">${agr.status === "signed" ? "Download Signed PDF" : "Download PDF"}</a>
+      </div>
+    `}
+    <p class="error" id="agrRevErr"></p>
+
+    <form id="agrEditForm" class="agr-custom-panel hidden">
+      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+        <h4 style="margin:0;">Customize Agreement (Proposes v${agr.version + 1} for mutual approval)</h4>
+        <button type="button" class="pill" id="agrCancelEditBtn">Close</button>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFTitle">Project Title</label><input id="agrFTitle" value="${esc(editBaseContent.project_title)}"></div>
+        <div><label for="agrFAmount">Project Price (INR)</label><input id="agrFAmount" type="number" min="500" value="${Number(editBaseContent.final_amount_inr || 0)}"></div>
+      </div>
+      <label for="agrFDesc">Project Description</label>
+      <input id="agrFDesc" value="${esc(editBaseContent.project_description)}">
+      <div class="two-col">
+        <div><label for="agrFScope">Scope of Work</label><input id="agrFScope" value="${esc(editBaseContent.scope_of_work || editBaseContent.scope_and_deliverables)}"></div>
+        <div><label for="agrFDeliv">Deliverables</label><input id="agrFDeliv" value="${esc(editBaseContent.deliverables || editBaseContent.scope_and_deliverables)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFStart">Start Date</label><input id="agrFStart" value="${esc(editBaseContent.start_date || "")}"></div>
+        <div><label for="agrFDeadline">Delivery Deadline</label><input id="agrFDeadline" value="${esc(editBaseContent.delivery_deadline)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFRevs">Revisions</label><input id="agrFRevs" value="${esc(editBaseContent.revisions)}"></div>
+        <div><label for="agrFSup">Support Period</label><input id="agrFSup" value="${esc(editBaseContent.support_period)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFPay">Payment Terms</label><input id="agrFPay" value="${esc(editBaseContent.payment_terms)}"></div>
+        <div><label for="agrFMiles">Milestones</label><input id="agrFMiles" value="${esc(editBaseContent.payment_milestones || "")}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFCResp">Client Responsibilities</label><input id="agrFCResp" value="${esc(editBaseResp.client || "")}"></div>
+        <div><label for="agrFFResp">Freelancer Responsibilities</label><input id="agrFFResp" value="${esc(editBaseResp.freelancer || "")}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFCancel">Cancellation Terms</label><input id="agrFCancel" value="${esc(editBaseContent.cancellation_terms)}"></div>
+        <div><label for="agrFCond">Additional Conditions</label><input id="agrFCond" value="${esc(editBaseContent.additional_conditions || "None")}"></div>
+      </div>
+
+      <div class="agr-clauses-wrap">
+        <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+          <strong>Additional Custom Clauses</strong>
+          <button type="button" class="pill" id="agrAddClauseBtn">+ Add Clause</button>
+        </div>
+        <div id="agrClausesList"></div>
+      </div>
+
+      <div class="row" style="margin-top:12px;">
+        <button type="submit" class="pill primary" id="agrProposeBtn">Propose Changes (v${agr.version + 1})</button>
+        <button type="button" class="pill" id="agrCancelEditBtn2">Cancel</button>
+      </div>
+    </form>
+
+    <div class="sim-accordions" style="margin-top:16px; margin-bottom:0;">
+      <details class="sim-acc" id="accAgrHistory" ${wasHistoryOpen ? "open" : ""}>
+        <summary>Version history &amp; payment records</summary>
+        <div class="sim-acc-body" id="agrHistoryWrap">
+          <div class="hint">Expand to load immutable version history…</div>
+        </div>
+      </details>
+      <details class="sim-acc" id="accAgrTech" ${wasTechOpen ? "open" : ""}>
+        <summary>Verification hash &amp; technical evidence</summary>
+        <div class="sim-acc-body">
+          <div class="hint">Agreement ID: <code>${esc(c.agreement_uid)}</code></div>
+          <div class="hint">SHA-256 Content Hash: <code>${esc(agr.content_hash)}</code></div>
+          <div class="hint">${esc(c.disclaimer)}</div>
+        </div>
+      </details>
+    </div>
   `;
 
+  // Dynamic Custom Clauses editor (Add / Edit / Remove)
+  let clauseItems = [...editBaseClauses];
+  const renderClausesEditor = () => {
+    const listEl = $("agrClausesList");
+    if (!listEl) return;
+    listEl.innerHTML = clauseItems.length
+      ? clauseItems.map((val, idx) => `
+        <div class="agr-clause-row">
+          <input type="text" maxlength="400" class="agr-clause-input" data-clause-idx="${idx}" value="${esc(val)}" placeholder="Enter optional clause (e.g. Source code IP transfers upon payment)">
+          <button type="button" class="pill danger" data-remove-clause="${idx}">Remove</button>
+        </div>
+      `).join("")
+      : `<p class="hint" style="margin:0;">No custom clauses added yet. Click "+ Add Clause" to include one.</p>`;
+    listEl.querySelectorAll(".agr-clause-input").forEach((inp) => {
+      inp.oninput = () => { clauseItems[Number(inp.dataset.clauseIdx)] = inp.value; };
+    });
+    listEl.querySelectorAll("[data-remove-clause]").forEach((btn) => {
+      btn.onclick = () => {
+        clauseItems.splice(Number(btn.dataset.removeClause), 1);
+        renderClausesEditor();
+      };
+    });
+  };
+  renderClausesEditor();
+  if ($("agrAddClauseBtn")) {
+    $("agrAddClauseBtn").onclick = () => {
+      clauseItems.push("");
+      renderClausesEditor();
+      const inputs = $("agrClausesList")?.querySelectorAll(".agr-clause-input");
+      if (inputs?.length) inputs[inputs.length - 1].focus();
+    };
+  }
+
+  const openCustomizeForm = () => {
+    const form = $("agrEditForm");
+    if (!form) return;
+    form.classList.remove("hidden");
+    form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
   if ($("agrEditToggleBtn")) {
     $("agrEditToggleBtn").onclick = () => $("agrEditForm")?.classList.toggle("hidden");
   }
-  if ($("agrCancelEditBtn")) {
-    $("agrCancelEditBtn").onclick = () => $("agrEditForm")?.classList.add("hidden");
+  if ($("agrCounterRevBtn")) {
+    $("agrCounterRevBtn").onclick = openCustomizeForm;
   }
+  if ($("agrCancelEditBtn")) $("agrCancelEditBtn").onclick = () => $("agrEditForm")?.classList.add("hidden");
+  if ($("agrCancelEditBtn2")) $("agrCancelEditBtn2").onclick = () => $("agrEditForm")?.classList.add("hidden");
+
   if ($("agrMsgOtherBtn")) {
     $("agrMsgOtherBtn").onclick = () => openDirectChat({
       projectId: p.id,
@@ -2500,7 +2904,7 @@ function renderAgreementSection(p) {
         const res = await api(`/api/marketplace/projects/${p.id}/agreement/approve`, { body: { version: agr.version } });
         STATE.currentProject = res.project;
         renderProject(res.project);
-        notify("Agreement changes approved.");
+        notify("Agreement changes approved. You can now approve & sign.");
       } catch (e) {
         $("agrRevErr").textContent = e.message;
       }
@@ -2512,31 +2916,53 @@ function renderAgreementSection(p) {
       try {
         await api(`/api/marketplace/projects/${p.id}/agreement/reject`, { body: { version: agr.version, reason: "Requested different terms" } });
         await openProject(p.id);
-        notify("Proposed changes declined; previous accepted terms remain.");
+        notify("Proposed changes declined; last accepted terms remain preserved.");
       } catch (e) {
         $("agrRevErr").textContent = e.message;
       }
     };
   }
-  if ($("agrHistoryBtn")) {
-    $("agrHistoryBtn").onclick = async () => {
-      const box = $("agrHistoryWrap");
-      if (!box) return;
-      if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+
+  const loadHistoryIntoAccordion = async () => {
+    const box = $("agrHistoryWrap");
+    if (!box) return;
+    try {
       const h = await api(`/api/marketplace/projects/${p.id}/agreement/history`);
-      box.innerHTML = `<h4 style="margin:0 0 6px;">Agreement Version History</h4>` + (h.versions || []).map((v) => `
+      const vHtml = (h.versions || []).map((v) => `
         <div class="sim-act-item" style="margin-bottom:6px;">
-          <strong>v${v.version} (${esc(v.status)})</strong> · ${inr(v.content.final_amount_inr)} · ${esc(v.content.delivery_deadline)} · ${esc(v.content.support_period)}
-          ${v.proposed_by_name ? `<div class="hint">Proposed by ${esc(v.proposed_by_name)}</div>` : ""}
+          <div class="row" style="justify-content:space-between;">
+            <strong>v${v.version} (${esc(v.status)}) · ${inr(v.content.final_amount_inr)}</strong>
+            <a class="sim-link-subtle" href="/api/marketplace/projects/${p.id}/agreement.pdf?version=${v.version}" target="_blank">PDF v${v.version}</a>
+          </div>
+          <div class="hint">${esc(v.content.delivery_deadline)} · ${esc(v.content.support_period)}${v.proposed_by_name ? ` · Proposed by ${esc(v.proposed_by_name)}` : ""}</div>
+          ${v.signatures?.length ? `<div class="hint">Signatures: ${v.signatures.map((s) => `${esc(s.role)} (${esc(s.typed_name)})`).join(", ")}</div>` : ""}
         </div>
       `).join("");
-      box.classList.remove("hidden");
-    };
+      const pHtml = paymentHist.length
+        ? `<h4 style="margin:10px 0 6px;">Payment History</h4>` + paymentHist.map((pm) => `
+            <div class="sim-act-item" style="margin-bottom:6px;">
+              <strong>${esc(pm.receipt_id)}</strong> · ${inr((pm.amount_paise || 0) / 100)} · <span class="badge">${esc(pm.status)}</span>
+              <div class="hint">Order: <code>${esc(pm.razorpay_order_id)}</code></div>
+            </div>
+          `).join("")
+        : "";
+      box.innerHTML = vHtml + pHtml || `<div class="hint">No version history yet.</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="error">${esc(e.message)}</div>`;
+    }
+  };
+  if ($("accAgrHistory")) {
+    $("accAgrHistory").addEventListener("toggle", () => {
+      if ($("accAgrHistory").open) loadHistoryIntoAccordion();
+    });
+    if (wasHistoryOpen) loadHistoryIntoAccordion();
   }
+
   if ($("agrEditForm")) {
     $("agrEditForm").onsubmit = async (ev) => {
       ev.preventDefault();
       $("agrRevErr").textContent = "";
+      const cleanedClauses = clauseItems.map((x) => String(x || "").trim()).filter(Boolean);
       try {
         const res = await api(`/api/marketplace/projects/${p.id}/agreement/revise`, {
           body: {
@@ -2556,6 +2982,7 @@ function renderAgreementSection(p) {
             freelancer_responsibilities: $("agrFFResp").value,
             cancellation_terms: $("agrFCancel").value,
             additional_conditions: $("agrFCond").value,
+            custom_clauses: cleanedClauses,
           },
         });
         STATE.currentProject = res.project;

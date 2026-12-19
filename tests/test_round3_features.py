@@ -285,3 +285,114 @@ def test_human_intervention_and_concurrency():
     fl_view = fl.get(f"/api/v2/negotiations/{nid}").json()
     assert "max_budget" not in fl_view["your_private_bounds"]
     assert "23500" not in json.dumps(fl_view["your_private_bounds"])
+
+
+def test_agreement_customization_workflows_a_and_b_and_custom_clauses():
+    from pathlib import Path
+
+    # Workflow A: Default workflow -> auto v1 -> direct sign -> sandbox payment
+    fl, _ = _new_user("freelancer", "Flow Fl")
+    cl, _ = _new_user("client", "Flow Cl")
+    stranger, _ = _new_user("client", "Flow Stranger")
+    svc = _setup_service(fl, listed=24000, floor=18000, days=10)
+
+    r_a = cl.post("/api/v2/negotiate-auto", json={
+        "service_id": svc["id"], "work_summary": "Workflow A App", "max_budget": 24000,
+        "max_days": 14, "provider": "mock", "sync": True,
+    }).json()
+    nid_a = r_a["view"]["neg_id"]
+    cl.post(f"/api/v2/negotiations/{nid_a}/approve-deal", json={"approved": True})
+    pid_a = fl.post(f"/api/v2/negotiations/{nid_a}/approve-deal", json={"approved": True}).json()["project_id"]
+
+    # Payment locked before signatures
+    assert cl.post(f"/api/marketplace/projects/{pid_a}/payment/order").status_code == 409
+    assert cl.post(f"/api/marketplace/projects/{pid_a}/agreement/sign", json={"typed_name": "Flow Cl", "consent": True, "version": 1}).status_code == 200
+    assert cl.post(f"/api/marketplace/projects/{pid_a}/payment/order").status_code == 409
+    assert fl.post(f"/api/marketplace/projects/{pid_a}/agreement/sign", json={"typed_name": "Flow Fl", "consent": True, "version": 1}).status_code == 200
+
+    assert cl.post(f"/api/marketplace/projects/{pid_a}/payment/order").status_code == 200
+    paid_a = cl.post(f"/api/marketplace/projects/{pid_a}/payment/sandbox-complete")
+    assert paid_a.status_code == 200 and paid_a.json()["project"]["status"] == "project_confirmed"
+    assert cl.get(f"/api/marketplace/projects/{pid_a}/agreement.pdf").content.startswith(b"%PDF-")
+
+    # Workflow B: Optional customization with custom clauses, signed v1 preservation, rejection fallback, counter, and payment history
+    r_b = cl.post("/api/v2/negotiate-auto", json={
+        "service_id": svc["id"], "work_summary": "Workflow B App", "max_budget": 24000,
+        "max_days": 14, "provider": "mock", "sync": True,
+    }).json()
+    nid_b = r_b["view"]["neg_id"]
+    cl.post(f"/api/v2/negotiations/{nid_b}/approve-deal", json={"approved": True})
+    pid_b = fl.post(f"/api/v2/negotiations/{nid_b}/approve-deal", json={"approved": True}).json()["project_id"]
+
+    # Sign v1 by both + create payment order (payment history created for v1)
+    assert cl.post(f"/api/marketplace/projects/{pid_b}/agreement/sign", json={"typed_name": "Flow Cl", "consent": True, "version": 1}).status_code == 200
+    assert fl.post(f"/api/marketplace/projects/{pid_b}/agreement/sign", json={"typed_name": "Flow Fl", "consent": True, "version": 1}).status_code == 200
+    assert cl.post(f"/api/marketplace/projects/{pid_b}/payment/order").status_code == 200
+
+    # Unauthorized user cannot revise, approve, reject, or view history
+    assert stranger.post(f"/api/marketplace/projects/{pid_b}/agreement/revise", json={"base_version": 1, "final_amount_inr": 19000}).status_code == 403
+    assert stranger.get(f"/api/marketplace/projects/{pid_b}/agreement/history").status_code == 403
+
+    # Direct modification via PUT/PATCH is not exposed
+    assert cl.put(f"/api/marketplace/projects/{pid_b}/agreement", json={"final_amount_inr": 1000}).status_code in (404, 405)
+
+    # Client proposes v2 with custom clauses + revised milestones + responsibilities
+    rev2 = cl.post(f"/api/marketplace/projects/{pid_b}/agreement/revise", json={
+        "base_version": 1,
+        "final_amount_inr": 23500,
+        "payment_milestones": "50% upfront, 50% on deployment",
+        "client_responsibilities": "Provide branding assets within 48 hours.",
+        "custom_clauses": ["Source code IP transfers on final payment.", "Weekly progress demo every Friday."],
+    })
+    assert rev2.status_code == 200, rev2.text
+    agr2 = rev2.json()["agreement"]
+    assert agr2["version"] == 2
+    assert agr2["status"] == "pending_approval"
+    assert agr2["signatures"] == []  # old v1 signatures NOT carried to v2
+    assert any(d["field"] == "custom_clauses" for d in agr2["diff"])
+
+    # Freelancer received notification about v2
+    fl_notifs = fl.get("/api/notifications").json()["notifications"]
+    assert any("v2" in n["title"] for n in fl_notifs)
+
+    # Payment is locked while v2 is pending_approval
+    assert cl.post(f"/api/marketplace/projects/{pid_b}/payment/order").status_code == 409
+
+    # Freelancer rejects v2 -> v1 remains signed & preserved!
+    rej = fl.post(f"/api/marketplace/projects/{pid_b}/agreement/reject", json={"version": 2, "reason": "Need 24,000 for weekly demos"})
+    assert rej.status_code == 200
+    assert rej.json()["last_accepted_agreement"]["version"] == 1
+    assert rej.json()["last_accepted_agreement"]["status"] == "signed"
+
+    # Freelancer counters with v3 (removes one clause, edits the other)
+    rev3 = fl.post(f"/api/marketplace/projects/{pid_b}/agreement/revise", json={
+        "base_version": 2,
+        "final_amount_inr": 23800,
+        "custom_clauses": ["Source code IP transfers on final payment."],
+    })
+    assert rev3.status_code == 200
+    agr3 = rev3.json()["agreement"]
+    assert agr3["version"] == 3 and agr3["content"]["custom_clauses"] == ["Source code IP transfers on final payment."]
+
+    # Mutual approval -> pending_signatures -> both sign v3
+    assert cl.post(f"/api/marketplace/projects/{pid_b}/agreement/approve", json={"version": 3}).json()["agreement"]["status"] == "pending_signatures"
+    assert cl.post(f"/api/marketplace/projects/{pid_b}/agreement/sign", json={"typed_name": "Flow Cl", "consent": True, "version": 3}).status_code == 200
+    assert fl.post(f"/api/marketplace/projects/{pid_b}/agreement/sign", json={"typed_name": "Flow Fl", "consent": True, "version": 3}).status_code == 200
+
+    # New payment order + completion succeeds for v3, while v1 signed record & payment history are preserved
+    assert cl.post(f"/api/marketplace/projects/{pid_b}/payment/order").status_code == 200
+    paid_b = cl.post(f"/api/marketplace/projects/{pid_b}/payment/sandbox-complete")
+    assert paid_b.status_code == 200
+    proj_b = paid_b.json()["project"]
+    assert proj_b["status"] == "project_confirmed"
+    assert len(proj_b["payment_history"]) == 2
+
+    hist = cl.get(f"/api/marketplace/projects/{pid_b}/agreement/history").json()["versions"]
+    v1_hist = next(v for v in hist if v["version"] == 1)
+    assert v1_hist["status"] == "signed" and len(v1_hist["signatures"]) == 2
+    assert cl.get(f"/api/marketplace/projects/{pid_b}/agreement.pdf").content.startswith(b"%PDF-")
+
+    # UI hooks check
+    js = (Path(__file__).resolve().parent.parent / "app" / "static" / "marketplace.js").read_text(encoding="utf-8")
+    for hook in ("Customize Agreement", "Approve &amp; Sign Agreement", "+ Add Clause", "Message Other Party", "accAgrHistory", "accAgrTech"):
+        assert hook in js

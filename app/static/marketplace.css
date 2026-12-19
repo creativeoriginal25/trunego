@@ -1580,6 +1580,53 @@ dialog.msg-dialog { padding: 0; overflow: hidden; background: var(--surface); co
   .msg-sidebar { border-right: 0; border-bottom: 1px solid var(--border); }
 }
 
+/* Hybrid AI-Human Dock & System Stream Notices */
+.sim-hybrid-dock {
+  position: sticky;
+  bottom: 10px;
+  z-index: 20;
+  background: #101010;
+  border-color: #292929;
+}
+.sim-dock-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.sim-manual-compose {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.sim-manual-compose textarea {
+  flex: 1;
+  margin: 0;
+  min-height: 40px;
+  max-height: 110px;
+  resize: none;
+  background: #171717;
+  border-color: #292929;
+}
+.sim-offer-builder {
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: #171717;
+  border: 1px solid #292929;
+}
+.sim-sys-notice {
+  align-self: center;
+  font-size: 12px;
+  color: var(--subtle);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 12px;
+  margin: 2px 0;
+}
+
 /* Light mode adjustments for new simulator */
 html.light .sim-card,
 html.light .sim-result-card,
@@ -1610,6 +1657,58 @@ html.light .sim-result-kicker { color: #047857; }
   .sim-card, .sim-result-card, .sim-nodeal-card { padding: 16px; border-radius: 16px; }
   .sim-header-actions { width: 100%; }
 }
+
+.agr-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+.agr-summary-item {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 13.5px;
+}
+.agr-summary-item span.lbl {
+  display: block;
+  font-size: 11.5px;
+  color: var(--subtle);
+  margin-bottom: 3px;
+}
+.agr-diff-box {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+.agr-clauses-wrap {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.agr-clause-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.agr-clause-row input {
+  flex: 1;
+  margin: 0;
+}
+.agr-custom-panel {
+  margin-top: 16px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+}
+html.light .agr-summary-item,
+html.light .agr-custom-panel { background: #f8fafc; border-color: #e2e8f0; }
+html.light .agr-diff-box { background: #fffbeb; border-color: #f59e0b; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

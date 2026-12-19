@@ -344,6 +344,9 @@ def build_v2_artifacts(row: dict, view: dict, why_trunego: Optional[dict] = None
             "mode": row["mode"],
             "provider_requested": row["provider_requested"],
             "provider_used": row["provider_used"],
+            "client_control_mode": view.get("client_control_mode", "AI"),
+            "freelancer_control_mode": view.get("freelancer_control_mode", "AI"),
+            "messages": view.get("messages") or [],
             "transcript": [
                 {
                     "round": t["round"],
@@ -363,10 +366,12 @@ def build_v2_artifacts(row: dict, view: dict, why_trunego: Optional[dict] = None
         },
         "artifact_4_decision_timeline": {
             "activities": view.get("activities") or [],
+            "control_history": view.get("control_history") or [],
             "timeline": [
                 {
                     "round": t["round"],
                     "actor": t["role"],
+                    "mode": "human" if t.get("execution_mode") == "human" else "ai",
                     "explanation": t["decision_summary"],
                     "changed_terms": t.get("changed_terms") or [],
                 }
@@ -381,6 +386,11 @@ def build_v2_artifacts(row: dict, view: dict, why_trunego: Optional[dict] = None
         },
         "artifact_6_fairness_and_efficiency": {
             **(view.get("fairness") or {"outcome": view.get("status")}),
+            "total_rounds": view.get("round", 0),
+            "ai_turns": sum(1 for t in turns if t.get("execution_mode") != "human"),
+            "human_turns": sum(1 for t in turns if t.get("execution_mode") == "human"),
+            "manual_takeovers": sum(1 for h in (view.get("control_history") or []) if h.get("event") == "take_control"),
+            "human_wait_seconds": view.get("human_wait_seconds", 0.0),
             "proposal": prop,
             "why_trunego": why_trunego or {},
         },

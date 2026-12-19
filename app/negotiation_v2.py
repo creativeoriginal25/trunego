@@ -554,7 +554,13 @@ async def stream_v2_negotiation(neg_id: str, request: Request):
             sig = (
                 view["status"],
                 view["paused"],
+                view.get("client_control_mode"),
+                view.get("freelancer_control_mode"),
+                view.get("control_revision"),
+                view.get("turn_owner"),
+                view.get("offer_version"),
                 len(view["turns"]),
+                len(view.get("messages") or []),
                 len(view["activities"]),
                 (view["pending_approval"] or {}).get("approval_id"),
                 tuple(sorted((view.get("approvals") or {}).items())),
@@ -667,6 +673,173 @@ def cancel_v2(neg_id: str, request: Request):
     return eng.public_view(neg_id, user["id"])
 
 
+@router.post("/negotiations/{neg_id}/take-control")
+def take_control_v2(neg_id: str, request: Request):
+    """Switch ONLY the authenticated participant's control mode to HUMAN atomically."""
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+    try:
+        eng.take_control(neg_id, user["id"])
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(json.loads(eng.get_session_row(neg_id)["client_brief_json"]), view.get("proposal"), view["service_id"])
+    return view
+
+
+class HandBackIn(BaseModel):
+    sync: bool = False
+
+
+@router.post("/negotiations/{neg_id}/hand-back")
+def hand_back_v2(neg_id: str, request: Request, body: Optional[HandBackIn] = None):
+    """Return ONLY the authenticated participant's control mode to AI and resume cleanly."""
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+    sync_flag = bool(body.sync) if body else False
+    try:
+        out_row = eng.hand_back_control(
+            neg_id, user["id"], run_sync=sync_flag, pace_s=0.0 if sync_flag else config.TURN_PACE_SECONDS
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    if out_row and out_row["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+        _persist_v2_artifacts(neg_id)
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(json.loads(out_row["client_brief_json"]), view.get("proposal"), view["service_id"])
+    return view
+
+
+class ManualMessageIn(BaseModel):
+    message: str = Field(min_length=1, max_length=1500)
+    client_msg_id: Optional[str] = Field(default=None, max_length=80)
+
+
+@router.post("/negotiations/{neg_id}/manual-message")
+def manual_message_v2(neg_id: str, body: ManualMessageIn, request: Request):
+    """Send a conversational message during negotiation without advancing rounds or auto-accepting."""
+    user = _need_user(request)
+    row = _session_for_participant(neg_id, user["id"])
+    try:
+        msg, ai_reply, created_new = eng.submit_manual_message(
+            neg_id, user["id"], body.message, client_msg_id=body.client_msg_id
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    view = eng.public_view(neg_id, user["id"])
+    view["message_sent"] = msg
+    view["ai_reply"] = ai_reply
+    view["deduplicated"] = not created_new
+    return view
+
+
+class ManualOfferIn(BaseModel):
+    offer_price: int = Field(..., ge=500, le=10_000_000)
+    delivery_days: int = Field(..., ge=1, le=365)
+    scope_units: Optional[int] = Field(default=None, ge=1, le=200)
+    revisions: int = Field(default=2, ge=0, le=30)
+    support_days: int = Field(default=14, ge=0, le=365)
+    scope_note: str = Field(default="", max_length=240)
+    conditions: str = Field(default="", max_length=240)
+    message: str = Field(default="", max_length=600)
+    client_msg_id: Optional[str] = Field(default=None, max_length=80)
+    sync: bool = False
+
+
+@router.post("/negotiations/{neg_id}/manual-offer")
+def manual_offer_v2(neg_id: str, body: ManualOfferIn, request: Request):
+    """Submit a validated structured human counteroffer and trigger opposing AI if active."""
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+    try:
+        out_row, created_new = eng.submit_manual_offer(
+            neg_id,
+            user["id"],
+            offer_price=body.offer_price,
+            delivery_days=body.delivery_days,
+            scope_units=body.scope_units,
+            revisions=body.revisions,
+            support_days=body.support_days,
+            scope_note=body.scope_note,
+            conditions=body.conditions,
+            message=body.message,
+            client_msg_id=body.client_msg_id,
+            run_sync=body.sync,
+            pace_s=0.0 if body.sync else config.TURN_PACE_SECONDS,
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if out_row and out_row["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+        _persist_v2_artifacts(neg_id)
+    view = eng.public_view(neg_id, user["id"])
+    view["deduplicated"] = not created_new
+    view["why_trunego"] = build_why_trunego(json.loads(out_row["client_brief_json"]), view.get("proposal"), view["service_id"])
+    return view
+
+
+class AcceptOfferIn(BaseModel):
+    offer_version: Optional[int] = None
+
+
+@router.post("/negotiations/{neg_id}/accept-offer")
+def accept_offer_v2(neg_id: str, request: Request, body: Optional[AcceptOfferIn] = None):
+    """Explicitly accept the latest valid opposing offer."""
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+    try:
+        out_row = eng.accept_current_offer(
+            neg_id, user["id"], expected_offer_version=(body.offer_version if body else None)
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    if out_row and out_row["status"] == "PROPOSAL_READY":
+        _persist_v2_artifacts(neg_id)
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(json.loads(out_row["client_brief_json"]), view.get("proposal"), view["service_id"])
+    return view
+
+
+class WalkAwayIn(BaseModel):
+    reason: str = Field(default="", max_length=240)
+
+
+@router.post("/negotiations/{neg_id}/walk-away")
+def walk_away_v2(neg_id: str, request: Request, body: Optional[WalkAwayIn] = None):
+    """Explicitly walk away from the negotiation (NO_DEAL)."""
+    user = _need_user(request)
+    _session_for_participant(neg_id, user["id"])
+    try:
+        out_row = eng.hybrid_walk_away(neg_id, user["id"], reason=(body.reason if body else ""))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    _persist_v2_artifacts(neg_id)
+    view = eng.public_view(neg_id, user["id"])
+    view["why_trunego"] = build_why_trunego(json.loads(out_row["client_brief_json"]), view.get("proposal"), view["service_id"])
+    return view
+
+
 class InterveneIn(BaseModel):
     instruction_text: str = Field(default="", max_length=300)
     max_budget: Optional[int] = Field(default=None, ge=500, le=10_000_000)
@@ -681,28 +854,36 @@ class InterveneIn(BaseModel):
     units: Optional[int] = Field(default=None, ge=1, le=200)
     support: Optional[int] = Field(default=None, ge=0, le=365)
     payment_terms: Optional[str] = Field(default=None, max_length=120)
+    resume_ai: bool = True
     sync: bool = False
 
 
 @router.post("/negotiations/{neg_id}/intervene")
 def intervene_v2(neg_id: str, body: InterveneIn, request: Request):
-    """Owner-only live intervention: pause-safe update of instructions/limits + resume with updated constraints."""
+    """Owner-only live intervention: pause-safe update of instructions/limits + resume AI or stay manual."""
     user = _need_user(request)
     row = _session_for_participant(neg_id, user["id"])
-    updates = body.model_dump(exclude={"instruction_text", "sync"}, exclude_none=True)
+    updates = body.model_dump(exclude={"instruction_text", "sync", "resume_ai"}, exclude_none=True)
+    role = "client" if user["id"] == row["client_id"] else "freelancer"
+    stay_manual = (not body.resume_ai) or (row.get(f"{role}_control_mode") == "HUMAN" and not body.resume_ai)
     try:
         out_row, meta = eng.apply_owner_intervention(
             neg_id=neg_id,
             user_id=user["id"],
             updates=updates,
             instruction_text=body.instruction_text,
-            run_sync=body.sync,
+            run_sync=False if stay_manual else body.sync,
             pace_s=0.0 if body.sync else config.TURN_PACE_SECONDS,
         )
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
+
+    if body.resume_ai and row.get(f"{role}_control_mode") == "HUMAN":
+        out_row = eng.hand_back_control(neg_id, user["id"], run_sync=body.sync, pace_s=0.0 if body.sync else config.TURN_PACE_SECONDS)
+    elif not body.resume_ai and row.get(f"{role}_control_mode") == "AI":
+        out_row = eng.take_control(neg_id, user["id"])
 
     if body.sync and out_row["status"] in ("PROPOSAL_READY", "NO_DEAL"):
         _persist_v2_artifacts(neg_id)

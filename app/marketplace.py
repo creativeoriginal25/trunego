@@ -114,7 +114,9 @@ def _public_project(proj: dict, viewer_role: str) -> dict:
     out["your_room_token"] = proj["client_room_token"] if viewer_role == "client" else proj["freelancer_room_token"]
     out["freelancer_joined"] = bool(proj["freelancer_room_token"])
     out["agreement"] = ms.get_latest_agreement(proj["id"])
+    out["last_accepted_agreement"] = ms.get_last_accepted_agreement(proj["id"])
     out["payment"] = ms.get_latest_payment_for_project(proj["id"])
+    out["payment_history"] = ms.list_payments_for_project(proj["id"])
     return out
 
 
@@ -153,6 +155,12 @@ def _build_agreement_content(proj: dict, service: Optional[dict], version: int,
     c_resp = str(ov.get("client_responsibilities") or base_resp.get("client") or "Provide timely requirements, feedback, and complete sandbox payment after mutual signing.").strip()
     f_resp = str(ov.get("freelancer_responsibilities") or base_resp.get("freelancer") or "Deliver the agreed scope within the deadline and include the agreed revisions and support.").strip()
 
+    if "custom_clauses" in ov and ov["custom_clauses"] is not None:
+        raw_clauses = ov["custom_clauses"]
+    else:
+        raw_clauses = base.get("custom_clauses") or []
+    custom_clauses = [str(cl).strip()[:400] for cl in raw_clauses if str(cl).strip()][:20]
+
     return {
         "agreement_uid": f"TW-AGR-{proj['id']}-V{version}-{secrets.token_hex(3).upper()}",
         "version": version,
@@ -177,6 +185,7 @@ def _build_agreement_content(proj: dict, service: Optional[dict], version: int,
             "Either party may request cancellation before final delivery if deliverables or requirements are not met; any mutually agreed partial milestone terms apply.",
         ),
         "additional_conditions": _pick("additional_conditions", None, "None"),
+        "custom_clauses": custom_clauses,
         "generated_at": now_iso,
         "disclaimer": (
             "In-app electronic agreement and consent demonstration for TruWork / TruNego. "
@@ -522,6 +531,7 @@ class ReviseAgreementIn(BaseModel):
     freelancer_responsibilities: Optional[str] = Field(default=None, max_length=500)
     cancellation_terms: Optional[str] = Field(default=None, max_length=500)
     additional_conditions: Optional[str] = Field(default=None, max_length=500)
+    custom_clauses: Optional[list[str]] = Field(default=None, max_length=20)
 
 
 _DIFF_LABELS = [
@@ -557,6 +567,15 @@ def _compute_agreement_diff(prev_content: dict, new_content: dict) -> list[dict]
         diffs.append({"field": "client_responsibilities", "label": "Client Responsibilities", "previous": str(prev_r.get("client", "")), "proposed": str(new_r.get("client", ""))})
     if str(prev_r.get("freelancer", "")).strip() != str(new_r.get("freelancer", "")).strip():
         diffs.append({"field": "freelancer_responsibilities", "label": "Freelancer Responsibilities", "previous": str(prev_r.get("freelancer", "")), "proposed": str(new_r.get("freelancer", ""))})
+    prev_cc = [str(x).strip() for x in (prev_content.get("custom_clauses") or []) if str(x).strip()]
+    new_cc = [str(x).strip() for x in (new_content.get("custom_clauses") or []) if str(x).strip()]
+    if prev_cc != new_cc:
+        diffs.append({
+            "field": "custom_clauses",
+            "label": "Additional Custom Clauses",
+            "previous": "; ".join(prev_cc) if prev_cc else "None",
+            "proposed": "; ".join(new_cc) if new_cc else "None",
+        })
     return diffs
 
 
@@ -583,7 +602,7 @@ def revise_project_agreement(project_id: int, body: ReviseAgreementIn, request: 
         "final_amount_inr", "start_date", "delivery_deadline", "revisions",
         "support_period", "payment_terms", "payment_milestones",
         "client_responsibilities", "freelancer_responsibilities",
-        "cancellation_terms", "additional_conditions",
+        "cancellation_terms", "additional_conditions", "custom_clauses",
     ):
         val = getattr(body, fld, None)
         if val is not None:
@@ -690,6 +709,8 @@ def reject_project_agreement_version(project_id: int, body: AgreementVersionActi
         raise HTTPException(409, "The agreement has changed. Review the latest version first.")
     rejected = ms.reject_agreement_version(agr["id"], body.reason or "Proposed revision declined")
     last_accepted = ms.get_last_accepted_agreement(project_id)
+    if last_accepted and last_accepted["status"] == "signed" and proj["status"] not in ("payment_verified", "project_confirmed"):
+        proj = ms.update_project(project_id, status="agreement_signed")
     other_id = proj["freelancer_id"] if role == "client" else proj["client_id"]
     ms.add_notification(
         user_id=other_id,
@@ -708,10 +729,12 @@ def reject_project_agreement_version(project_id: int, body: AgreementVersionActi
 
 
 @router.get("/projects/{project_id}/agreement.pdf")
-def download_project_agreement_pdf(project_id: int, request: Request):
+def download_project_agreement_pdf(project_id: int, request: Request, version: Optional[int] = None):
     user = _need_user(request)
     proj, _ = _project_for_participant(project_id, user["id"])
-    agr = ms.get_latest_agreement(project_id)
+    agr = ms.get_agreement_by_version(project_id, version) if version is not None else ms.get_latest_agreement(project_id)
+    if agr and agr["status"] == "rejected" and version is None:
+        agr = ms.get_last_accepted_agreement(project_id) or agr
     if not agr:
         raise HTTPException(404, "No agreement found for this project.")
     c = agr["content"]
@@ -724,6 +747,7 @@ def download_project_agreement_pdf(project_id: int, request: Request):
         else ("PENDING MUTUAL APPROVAL (DRAFT)" if agr["status"] == "pending_approval" else f"APPROVED DRAFT v{c['version']} (AWAITING SIGNATURES)")
     )
     resp_obj = c.get("responsibilities") or {}
+    custom_clauses = [str(x).strip() for x in (c.get("custom_clauses") or []) if str(x).strip()]
     pdf_doc = {
         "title": f"TruWork Electronic Agreement ({c['agreement_uid']}) — v{c['version']} [{ 'SIGNED' if is_final_signed else 'DRAFT' }]",
         "code": c["room_code"] or f"P-{proj['id']}",
@@ -743,6 +767,7 @@ def download_project_agreement_pdf(project_id: int, request: Request):
             "Payment Terms": c["payment_terms"],
             "Payment Milestones": c.get("payment_milestones") or c["payment_terms"],
             "Additional Conditions": c.get("additional_conditions") or "None",
+            "Additional Custom Clauses": "; ".join(custom_clauses) if custom_clauses else "None",
             "Cancellation Terms": c["cancellation_terms"],
         },
         "clauses": [
@@ -759,6 +784,7 @@ def download_project_agreement_pdf(project_id: int, request: Request):
             f"Freelancer Responsibility: {resp_obj.get('freelancer', '')}",
             f"Cancellation Terms: {c['cancellation_terms']}",
             f"Additional Conditions: {c.get('additional_conditions') or 'None'}",
+            *[f"Custom Clause {idx}: {cl}" for idx, cl in enumerate(custom_clauses, 1)],
             f"Mutual Approval: Client={'Approved' if agr.get('client_approved', True) else 'Pending'}, Freelancer={'Approved' if agr.get('freelancer_approved', True) else 'Pending'}.",
             c["disclaimer"],
         ],
@@ -787,6 +813,8 @@ def create_payment_order(project_id: int, request: Request):
     if role != "client":
         raise HTTPException(403, "Only the client can initiate payment.")
     agr = ms.get_latest_agreement(project_id)
+    if agr and agr["status"] == "rejected":
+        agr = ms.get_last_accepted_agreement(project_id) or agr
     if not agr or agr["status"] != "signed":
         raise HTTPException(409, "Both parties must sign the electronic agreement before payment.")
     if proj["status"] in ("payment_verified", "project_confirmed"):
