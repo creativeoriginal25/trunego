@@ -204,12 +204,15 @@ def test_agreement_revision_requires_fresh_signatures():
     client.post(f"/api/marketplace/projects/{pid}/approve-deal", json={"approved": True})
     freelancer.post(f"/api/marketplace/projects/{pid}/approve-deal", json={"approved": True})
 
-    # Client signs v1, then terms are revised -> v2 has 0 signatures
+    # Client signs v1, then freelancer proposes v2 -> awaits mutual approval first, then fresh signatures
     client.post(f"/api/marketplace/projects/{pid}/agreement/sign", json={"typed_name": "Client Rev", "consent": True, "version": 1})
     rev = freelancer.post(f"/api/marketplace/projects/{pid}/agreement/revise", json={"terms": {"Revisions": "5 rounds"}}).json()
     assert rev["agreement"]["version"] == 2
     assert rev["agreement"]["signatures"] == []
-    assert rev["agreement"]["status"] == "pending_signatures"
+    assert rev["agreement"]["status"] == "pending_approval"
+    app_c = client.post(f"/api/marketplace/projects/{pid}/agreement/approve", json={"version": 2}).json()
+    assert app_c["agreement"]["status"] == "pending_signatures"
+    assert app_c["agreement"]["signatures"] == []
 
 
 def test_two_sessions_private_brief_role_mapping_and_auto_start():

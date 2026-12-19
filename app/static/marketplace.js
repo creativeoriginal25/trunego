@@ -249,6 +249,7 @@ function applyRoleUI() {
   $("navFreelancer").classList.toggle("hidden", role !== "freelancer");
   if ($("navIncomingNegs")) $("navIncomingNegs").classList.toggle("hidden", role !== "freelancer");
   if ($("navHomeBtn")) $("navHomeBtn").classList.toggle("hidden", !STATE.user);
+  if ($("navMessagesBtn")) $("navMessagesBtn").classList.toggle("hidden", !STATE.user);
   if ($("navNotifs")) $("navNotifs").classList.toggle("hidden", !STATE.user);
   if ($("heroCompareBtn")) $("heroCompareBtn").classList.toggle("hidden", role !== "client");
   if ($("heroPublish")) $("heroPublish").classList.toggle("hidden", role !== "freelancer");
@@ -270,9 +271,14 @@ function applyRoleUI() {
 async function refreshNotificationsBadge() {
   if (!STATE.user || !$("notifCount")) return;
   try {
-    const data = await api("/api/v2/negotiations");
-    $("notifCount").textContent = String((data.notifications || []).length);
+    const [data, notifs] = await Promise.all([
+      api("/api/v2/negotiations"),
+      api("/api/notifications").catch(() => ({ unread_count: 0 })),
+    ]);
+    const total = (data.notifications || []).length + Number(notifs.unread_count || 0);
+    $("notifCount").textContent = String(total);
   } catch { /* ignore */ }
+  refreshUnreadMessagesBadge();
 }
 
 async function refreshMe() {
@@ -412,6 +418,7 @@ async function loadServices() {
         <p class="hint" style="margin:0;">${esc(s.description.slice(0, 105))}${s.description.length > 105 ? "..." : ""}</p>
         <div class="card-actions">
           <button type="button" class="pill" data-detail="${s.id}">Details</button>
+          ${isFreelancer ? "" : `<button type="button" class="pill" data-msg-svc="${s.id}">Message Freelancer</button>`}
           ${isFreelancer ? "" : `<button type="button" class="pill primary" data-neg="${s.id}">Negotiate with TruNego</button>`}
         </div>
       </div>
@@ -420,6 +427,9 @@ async function loadServices() {
 
   $("servicesGrid").querySelectorAll("[data-detail]").forEach((b) => {
     b.onclick = () => openServiceDetail(Number(b.dataset.detail));
+  });
+  $("servicesGrid").querySelectorAll("[data-msg-svc]").forEach((b) => {
+    b.onclick = () => openDirectChat({ serviceId: Number(b.dataset.msgSvc) });
   });
   $("servicesGrid").querySelectorAll("[data-neg]").forEach((b) => {
     b.onclick = () => startNegotiation(Number(b.dataset.neg));
@@ -436,8 +446,11 @@ async function openServiceDetail(serviceId) {
     <p>${esc(s.description)}</p>
     <p><strong>Listed Price:</strong> ${inr(s.base_price)} · <strong>Delivery:</strong> ${s.delivery_days} days · <strong>Revisions:</strong> ${s.revisions} · <strong>Support:</strong> ${s.support_days} days</p>
     ${s.deliverables.length ? `<h4>Deliverables</h4><ul>${s.deliverables.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
-    ${isFreelancer ? `<p class="hint">Switch to a Client account in Account &amp; Role to hire services.</p>` : `<button type="button" class="pill primary" id="detailNegBtn">Negotiate with TruNego</button>`}
+    <div class="row" style="margin-top:12px;">
+      ${isFreelancer ? `<p class="hint" style="margin:0;">Switch to a Client account in Account &amp; Role to hire services.</p>` : `<button type="button" class="pill" id="detailMsgBtn">Message Freelancer</button><button type="button" class="pill primary" id="detailNegBtn">Negotiate with TruNego</button>`}
+    </div>
   `;
+  if ($("detailMsgBtn")) $("detailMsgBtn").onclick = () => openDirectChat({ serviceId: s.id });
   if ($("detailNegBtn")) $("detailNegBtn").onclick = () => startNegotiation(s.id);
 
   $("freelancerProfilePanel").innerHTML = `
@@ -755,16 +768,69 @@ function buildSafeNoDealReasons(view) {
   return reasons;
 }
 
+function humanActionLabel(action) {
+  const map = {
+    OFFER: "Opening Offer",
+    COUNTER_OFFER: "Counteroffer",
+    ACCEPT: "Accepted Deal",
+    REJECT: "Rejected Offer",
+    REQUEST_CLARIFICATION: "Requested Clarification",
+    WALK_AWAY: "Walked Away",
+  };
+  return map[String(action || "").toUpperCase()] || "Update";
+}
+
+function renderLiveHowHtml(view) {
+  const turns = view.turns || [];
+  const acts = (view.activities || []).slice(-3);
+  if (!turns.length && !acts.length) return "";
+  const execLabel = humanProviderLabel(view);
+  const stepsHtml = turns.map((t) => {
+    const isClient = t.role === "client";
+    const who = isClient ? "Client Agent" : "Freelancer Agent";
+    const changed = Array.isArray(t.changed_terms) && t.changed_terms.length
+      ? ` · Adjusted: ${t.changed_terms.join(", ")}`
+      : "";
+    const reason = t.decision_summary || humanStrategyText(t.strategy);
+    return `
+      <div class="sim-live-step ${isClient ? "client" : "freelancer"}">
+        <div class="sim-live-step-top">
+          <strong>Round ${t.round} · ${who} · ${esc(humanActionLabel(t.action))}</strong>
+          <span>${inr(t.offer_price)} · ${t.scope_units} pages · ${t.delivery_days}d · ${t.revisions} rev</span>
+        </div>
+        <div class="sim-live-step-reason">
+          <strong>How it moved:</strong> ${esc(humanStrategyText(t.strategy))}${esc(changed)} — ${esc(reason)}
+        </div>
+      </div>
+    `;
+  }).join("");
+  const actHtml = acts.length
+    ? `<div class="hint" style="margin-top:8px;">Current step: ${esc(acts[acts.length - 1].label)}${acts[acts.length - 1].detail ? ` (${esc(acts[acts.length - 1].detail)})` : ""}</div>`
+    : "";
+  return `
+    <div class="sim-live-how-head">
+      <strong>How the negotiation is happening</strong>
+      <span class="badge">${esc(execLabel)}</span>
+    </div>
+    ${stepsHtml ? `<div class="sim-live-how-steps">${stepsHtml}</div>` : `<div class="hint">Agents are evaluating owner constraints and preparing the first offer…</div>`}
+    ${actHtml}
+  `;
+}
+
 function renderChatBubbleHtml(t, isFull = false) {
   const isClient = t.role === "client";
   const who = isClient ? "Client Agent" : "Freelancer Agent";
+  const changed = Array.isArray(t.changed_terms) && t.changed_terms.length
+    ? ` · Adjusted: ${t.changed_terms.join(", ")}`
+    : "";
+  const whyLine = `${humanStrategyText(t.strategy)}${changed}${t.decision_summary ? ` — ${t.decision_summary}` : ""}`;
   return `
     <div class="sim-bubble-row ${isClient ? "client" : "freelancer"}" data-turn-key="${t.round}-${t.role}">
-      <div class="sim-bubble-meta ${isClient ? "client" : "freelancer"}">${who} · Round ${t.round}</div>
+      <div class="sim-bubble-meta ${isClient ? "client" : "freelancer"}">${who} · Round ${t.round} · ${esc(humanActionLabel(t.action))}</div>
       <div class="sim-bubble">
         <div>${esc(t.public_message)}</div>
         <div class="sim-bubble-terms">${inr(t.offer_price)} · ${t.scope_units} pages · ${t.delivery_days} days · ${t.revisions} rev</div>
-        ${isFull ? `<div class="hint" style="margin-top:4px; font-size:12px;">${esc(humanStrategyText(t.strategy))}</div>` : ""}
+        <div class="sim-bubble-why">${esc(whyLine)}</div>
       </div>
     </div>
   `;
@@ -792,6 +858,7 @@ function renderV2Simulator(view) {
     STATE.simLastClientPrice = null;
     STATE.simLastFreelancerPrice = null;
     STATE.simLastChatKey = "";
+    STATE.simLastLiveHowKey = "";
     STATE.simLastResultKey = "";
     STATE.simLastAccKey = "";
     STATE.simProjectSnapshot = null;
@@ -829,6 +896,7 @@ function renderV2Simulator(view) {
   $("simRoundBadge").textContent = view.round > 0 ? `· Round ${view.round} of ${view.max_rounds}` : "";
 
   $("simPauseBtn").classList.toggle("hidden", terminal || waitingHil || view.paused);
+  if ($("simInterveneBtn")) $("simInterveneBtn").classList.toggle("hidden", terminal);
   $("simResumeBtn").classList.toggle("hidden", terminal || waitingHil || !view.paused);
   $("simStopBtn").classList.toggle("hidden", terminal);
 
@@ -1113,6 +1181,16 @@ function renderV2Simulator(view) {
   if ($("simTypingDots")) $("simTypingDots").classList.toggle("hidden", !isActivelyProcessing);
   if ($("simLiveActivityText")) $("simLiveActivityText").textContent = humanActivityLine(view);
 
+  // Live "How the negotiation is happening" breakdown + Conversational Chat
+  const liveHowEl = $("simLiveHowWrap");
+  const liveHowKey = `${view.neg_id}:${turns.length}:${(view.activities || []).length}:${view.status}`;
+  if (liveHowEl && liveHowKey !== STATE.simLastLiveHowKey) {
+    STATE.simLastLiveHowKey = liveHowKey;
+    const html = renderLiveHowHtml(view);
+    liveHowEl.innerHTML = html;
+    liveHowEl.classList.toggle("hidden", !html);
+  }
+
   // Incremental Conversational Chat (latest 3 turns + toggle for older turns)
   const chatKey = `${view.neg_id}:${turns.length}:${STATE.simChatExpanded ? 1 : 0}`;
   if (chatKey !== STATE.simLastChatKey && $("simChatStream")) {
@@ -1122,7 +1200,7 @@ function renderV2Simulator(view) {
       $("simChatToggleWrap")?.classList.add("hidden");
     } else {
       const visibleTurns = STATE.simChatExpanded ? turns : turns.slice(-3);
-      $("simChatStream").innerHTML = visibleTurns.map((t) => renderChatBubbleHtml(t, false)).join("");
+      $("simChatStream").innerHTML = visibleTurns.map((t) => renderChatBubbleHtml(t, true)).join("");
       const hiddenCount = turns.length - visibleTurns.length;
       if ($("simChatToggleWrap") && $("simExpandChatBtn")) {
         if (turns.length > 3) {
@@ -1274,10 +1352,21 @@ function renderV2Simulator(view) {
           </div>
 
           ${statusBanner}
-          <div class="sim-result-actions">${actionsHtml}</div>
+          <div class="sim-result-actions">
+            ${actionsHtml}
+            <button type="button" class="sim-btn-ghost" id="simMsgOtherBtn">Message ${isFl ? "Client" : "Freelancer"}</button>
+          </div>
         </div>
       `;
 
+      if ($("simMsgOtherBtn")) {
+        $("simMsgOtherBtn").onclick = () => openDirectChat({
+          serviceId: view.service_id,
+          projectId: view.project_id,
+          negId: view.neg_id,
+          targetUserId: isFl ? view.client_id : view.freelancer_id,
+        });
+      }
       if ($("simOpenProjBtn")) $("simOpenProjBtn").onclick = () => openProject(view.project_id);
       if ($("simAltsBtn")) $("simAltsBtn").onclick = () => renderOneToManyModal(STATE.lastAlternatives, view.neg_id);
       if ($("simApproveDealBtn")) {
@@ -1668,6 +1757,94 @@ $("simPauseBtn").onclick = async () => {
   const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/pause`, { method: "POST" });
   renderV2Simulator(view);
 };
+if ($("simInterveneBtn")) {
+  $("simInterveneBtn").onclick = async () => {
+    if (!STATE.currentNegId) return;
+    const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/pause`, { method: "POST" });
+    renderV2Simulator(view);
+    const box = $("simInterveneBox");
+    if (!box) return;
+    const b = view.your_private_bounds || {};
+    const isClient = view.viewer_role === "client";
+    box.innerHTML = isClient ? `
+      <h3 style="margin:0 0 6px;">Intervene &amp; Update Your AI Instructions (Client)</h3>
+      <p class="hint" style="margin:0 0 10px;">Your private limits are never shared with the freelancer.</p>
+      <div class="two-col">
+        <div><label for="ivBudget">Maximum Budget (INR)</label><input id="ivBudget" type="number" min="500" value="${Number(b.max_budget || 25000)}"></div>
+        <div><label for="ivDays">Max Delivery Days</label><input id="ivDays" type="number" min="1" max="365" value="${Number(b.max_days || 14)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="ivMinUnits">Min Acceptable Pages</label><input id="ivMinUnits" type="number" min="1" max="200" value="${Number(b.min_units || 7)}"></div>
+        <div><label for="ivPriority">Priority</label>
+          <select id="ivPriority">
+            <option value="balanced" ${b.priority === "balanced" ? "selected" : ""}>Balanced outcome</option>
+            <option value="price" ${b.priority === "price" ? "selected" : ""}>Lowest price</option>
+            <option value="speed" ${b.priority === "speed" ? "selected" : ""}>Faster delivery</option>
+            <option value="scope" ${b.priority === "scope" ? "selected" : ""}>Maximum scope</option>
+          </select>
+        </div>
+      </div>
+      <label for="ivText">Tell your AI what to do differently…</label>
+      <input id="ivText" maxlength="300" value="${esc(b.human_instruction || "")}" placeholder="e.g. Do not increase my budget. Try reducing optional pages.">
+      <div class="row" style="margin-top:10px;">
+        <button type="button" class="pill primary" id="ivSaveResumeBtn">Save &amp; Resume Negotiation</button>
+        <button type="button" class="pill" id="ivCancelBtn">Cancel Changes</button>
+      </div>
+      <p class="error" id="ivErr"></p>
+    ` : `
+      <h3 style="margin:0 0 6px;">Intervene &amp; Update Your AI Instructions (Freelancer)</h3>
+      <p class="hint" style="margin:0 0 10px;">Your minimum acceptable fee remains private and guardrail-enforced.</p>
+      <div class="two-col">
+        <div><label for="ivQuote">Proposed Price (INR)</label><input id="ivQuote" type="number" min="500" value="${Number(b.quote || 25000)}"></div>
+        <div><label for="ivFloor">Private Minimum Fee (INR)</label><input id="ivFloor" type="number" min="500" value="${Number(b.floor || 19000)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="ivFlDays">Minimum Delivery Days</label><input id="ivFlDays" type="number" min="1" max="365" value="${Number(b.min_days || 10)}"></div>
+        <div><label for="ivFlSupport">Support Period (days)</label><input id="ivFlSupport" type="number" min="0" max="365" value="${Number(b.support || 14)}"></div>
+      </div>
+      <label for="ivText">Tell your AI what to do differently…</label>
+      <input id="ivText" maxlength="300" value="${esc(b.human_instruction || "")}" placeholder="e.g. Offer longer delivery instead of reducing my fee.">
+      <div class="row" style="margin-top:10px;">
+        <button type="button" class="pill primary" id="ivSaveResumeBtn">Save &amp; Resume Negotiation</button>
+        <button type="button" class="pill" id="ivCancelBtn">Cancel Changes</button>
+      </div>
+      <p class="error" id="ivErr"></p>
+    `;
+    box.classList.remove("hidden");
+    $("ivCancelBtn").onclick = async () => {
+      box.classList.add("hidden");
+      const resView = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/resume`, { method: "POST" });
+      renderV2Simulator(resView);
+      startV2Stream(STATE.currentNegId);
+    };
+    $("ivSaveResumeBtn").onclick = async () => {
+      $("ivErr").textContent = "";
+      try {
+        const body = isClient ? {
+          max_budget: Number($("ivBudget").value),
+          max_days: Number($("ivDays").value),
+          min_units: Number($("ivMinUnits").value),
+          priority: $("ivPriority").value,
+          instruction_text: $("ivText").value,
+        } : {
+          quote: Number($("ivQuote").value),
+          floor: Number($("ivFloor").value),
+          days: Number($("ivFlDays").value),
+          support: Number($("ivFlSupport").value),
+          instruction_text: $("ivText").value,
+        };
+        const updated = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/intervene`, { body });
+        box.classList.add("hidden");
+        STATE.simLastLiveHowKey = "";
+        renderV2Simulator(updated);
+        startV2Stream(STATE.currentNegId);
+        notify("Updated instructions saved & negotiation resumed.");
+      } catch (e) {
+        $("ivErr").textContent = e.message;
+      }
+    };
+  };
+}
 $("simResumeBtn").onclick = async () => {
   if (!STATE.currentNegId) return;
   const view = await api(`/api/v2/negotiations/${encodeURIComponent(STATE.currentNegId)}/resume`, { method: "POST" });
@@ -1683,18 +1860,45 @@ $("simStopBtn").onclick = async () => {
 async function loadNotifications() {
   if (!STATE.user) return openAuth(false);
   showView("viewNotifications");
-  const data = await api("/api/v2/negotiations");
-  const notifs = data.notifications || [];
-  $("notifsList").innerHTML = notifs.length
-    ? notifs.map((n) => `
-      <div class="panel row" style="justify-content:space-between;">
-        <span>${esc(n.text)}</span>
-        <button type="button" class="pill primary" data-open-notif="${esc(n.neg_id)}">Open Simulator</button>
+  const [data, pers] = await Promise.all([
+    api("/api/v2/negotiations"),
+    api("/api/notifications").catch(() => ({ notifications: [] })),
+  ]);
+  const liveNotifs = (data.notifications || []).map((n) => ({
+    label: n.text,
+    btnText: "Open Simulator",
+    targetType: "negotiation",
+    targetId: n.neg_id,
+    unread: true,
+  }));
+  const persNotifs = (pers.notifications || []).map((n) => ({
+    id: n.id,
+    label: `${n.title}: ${n.body}`,
+    btnText: n.target_type === "conversation" ? "Open Chat" : (n.target_type === "project" ? "Open Agreement" : "Open Simulator"),
+    targetType: n.target_type,
+    targetId: n.target_id,
+    unread: !n.read_at,
+  }));
+  const all = [...persNotifs, ...liveNotifs];
+  $("notifsList").innerHTML = all.length
+    ? all.map((n, idx) => `
+      <div class="panel row" style="justify-content:space-between; ${n.unread ? "border-color:rgba(147,197,253,0.45);" : ""}">
+        <span>${n.unread ? `<span class="badge warn" style="margin-right:6px;">New</span>` : ""}${esc(n.label)}</span>
+        <button type="button" class="pill primary" data-notif-idx="${idx}">${esc(n.btnText)}</button>
       </div>
     `).join("")
     : `<p class="hint">No pending alerts right now.</p>`;
-  $("notifsList").querySelectorAll("[data-open-notif]").forEach((b) => {
-    b.onclick = () => openV2Simulation(b.dataset.openNotif);
+  $("notifsList").querySelectorAll("[data-notif-idx]").forEach((b) => {
+    const item = all[Number(b.dataset.notifIdx)];
+    b.onclick = async () => {
+      if (item.id) {
+        await api("/api/notifications/read", { body: { notification_id: item.id } }).catch(() => {});
+        refreshNotificationsBadge();
+      }
+      if (item.targetType === "conversation") return openDirectChat({ convId: Number(item.targetId) });
+      if (item.targetType === "project") return openProject(Number(item.targetId));
+      if (item.targetType === "negotiation") return openV2Simulation(item.targetId);
+    };
   });
 }
 
@@ -2146,30 +2350,125 @@ function renderAgreementSection(p) {
   $("agreementSection").classList.toggle("hidden", !agr);
   if (!agr) return;
   const c = agr.content;
+  const myRole = p.your_role;
+  const isPaid = ["payment_verified", "project_confirmed"].includes(p.status);
+  const myApproved = myRole === "client" ? agr.client_approved !== false : agr.freelancer_approved !== false;
+  const bothApproved = (agr.client_approved !== false) && (agr.freelancer_approved !== false);
   const alreadySigned = agr.signatures.some((s) => s.user_id === STATE.user?.id);
+  const diffs = Array.isArray(agr.diff) ? agr.diff : [];
+  const resp = c.responsibilities || {};
+
+  const statusBadge =
+    agr.status === "signed" ? { cls: "ok", text: "Signed by both parties" } :
+    agr.status === "pending_approval" ? { cls: "warn", text: "Awaiting review" } :
+    agr.status === "rejected" ? { cls: "err", text: "Revision declined" } :
+    { cls: "warn", text: "Approved · Awaiting signatures" };
+
   $("agreementSection").innerHTML = `
-    <div class="row" style="justify-content: space-between;">
-      <h3>Electronic Project Agreement (${esc(c.agreement_uid)} · v${agr.version})</h3>
-      <span class="badge ${agr.status === "signed" ? "ok" : "warn"}">${esc(agr.status)}</span>
+    <div class="row" style="justify-content: space-between; align-items:flex-start;">
+      <div>
+        <h3 style="margin:0;">Project Agreement (${esc(c.agreement_uid)})</h3>
+        <p class="hint" style="margin:4px 0 0;">Version ${agr.version} · ${esc(statusBadge.text)}${agr.proposed_by_name ? ` · Proposed by ${esc(agr.proposed_by_name)}` : ""}</p>
+      </div>
+      <span class="badge ${statusBadge.cls}">${esc(statusBadge.text)}</span>
     </div>
-    <p class="hint">${esc(c.disclaimer)}</p>
-    <p><strong>Client:</strong> ${esc(c.client.name)} · <strong>Freelancer:</strong> ${esc(c.freelancer.name)} · <strong>Amount:</strong> ${inr(c.final_amount_inr)}</p>
-    <ul>
-      <li><strong>Scope:</strong> ${esc(c.scope_and_deliverables)}</li>
-      <li><strong>Deadline:</strong> ${esc(c.delivery_deadline)}</li>
-      <li><strong>Revisions:</strong> ${esc(c.revisions)}</li>
+
+    <p class="hint" style="margin-top:8px;">${esc(c.disclaimer)}</p>
+    <p><strong>Client:</strong> ${esc(c.client.name)} · <strong>Freelancer:</strong> ${esc(c.freelancer.name)} · <strong>Final Agreed Amount:</strong> <strong>${inr(c.final_amount_inr)}</strong></p>
+
+    ${agr.status === "pending_approval" && diffs.length ? `
+      <div class="agr-diff-box">
+        <strong>${esc(agr.proposed_by_name || "Other party")} proposed changes to your agreement (v${agr.version}):</strong>
+        <table class="sim-rounds-table" style="margin-top:8px;">
+          <thead><tr><th>Field</th><th>Previous</th><th>Proposed</th></tr></thead>
+          <tbody>
+            ${diffs.map((d) => `
+              <tr>
+                <td><strong>${esc(d.label)}</strong></td>
+                <td style="color:var(--subtle);">${esc(d.previous)}</td>
+                <td style="color:var(--won); font-weight:600;">${esc(d.proposed)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : ""}
+
+    <ul class="agr-summary-list">
+      <li><strong>Title:</strong> ${esc(c.project_title)}</li>
+      <li><strong>Description:</strong> ${esc(c.project_description)}</li>
+      <li><strong>Scope of Work:</strong> ${esc(c.scope_of_work || c.scope_and_deliverables)}</li>
+      <li><strong>Deliverables:</strong> ${esc(c.deliverables || c.scope_and_deliverables)}</li>
+      <li><strong>Start Date:</strong> ${esc(c.start_date || "Upon signing")} · <strong>Delivery Deadline:</strong> ${esc(c.delivery_deadline)}</li>
+      <li><strong>Revisions:</strong> ${esc(c.revisions)} · <strong>Support Period:</strong> ${esc(c.support_period)}</li>
       <li><strong>Payment Terms:</strong> ${esc(c.payment_terms)}</li>
-      <li><strong>Support:</strong> ${esc(c.support_period)}</li>
-      <li><strong>Cancellation:</strong> ${esc(c.cancellation_terms)}</li>
+      <li><strong>Milestones:</strong> ${esc(c.payment_milestones || c.payment_terms)}</li>
+      <li><strong>Client Responsibilities:</strong> ${esc(resp.client || "")}</li>
+      <li><strong>Freelancer Responsibilities:</strong> ${esc(resp.freelancer || "")}</li>
+      <li><strong>Cancellation Terms:</strong> ${esc(c.cancellation_terms)}</li>
+      <li><strong>Additional Conditions:</strong> ${esc(c.additional_conditions || "None")}</li>
     </ul>
-    <p class="hint">SHA-256 Fingerprint: <code>${esc(agr.content_hash)}</code></p>
+
+    <p class="hint">SHA-256 Content Hash: <code>${esc(agr.content_hash)}</code></p>
     <div class="row" style="margin-bottom: 12px;">
-      ${agr.signatures.map((s) => `<span class="badge ok">${esc(s.role)}: Signed by ${esc(s.typed_name)}</span>`).join("") || '<span class="hint">No signatures yet.</span>'}
+      <span class="badge ${agr.client_approved !== false ? "ok" : "warn"}">Client Review: ${agr.client_approved !== false ? "Approved" : "Pending"}</span>
+      <span class="badge ${agr.freelancer_approved !== false ? "ok" : "warn"}">Freelancer Review: ${agr.freelancer_approved !== false ? "Approved" : "Pending"}</span>
+      ${agr.signatures.map((s) => `<span class="badge ok">${esc(s.role)} Signed: ${esc(s.typed_name)}</span>`).join("")}
     </div>
-    <div class="row">
-      <a class="pill" href="/api/marketplace/projects/${p.id}/agreement.pdf" target="_blank">Download Agreement PDF</a>
+
+    <div class="row" style="gap:8px; flex-wrap:wrap;">
+      ${!isPaid ? `<button type="button" class="pill" id="agrEditToggleBtn">Edit Agreement</button>` : ""}
+      ${agr.status === "pending_approval" && !myApproved ? `
+        <button type="button" class="pill primary" id="agrApproveRevBtn">Approve Changes (v${agr.version})</button>
+        <button type="button" class="pill danger" id="agrRejectRevBtn">Reject Changes</button>
+      ` : ""}
+      <button type="button" class="pill" id="agrHistoryBtn">View Version History</button>
+      <button type="button" class="pill" id="agrMsgOtherBtn">Message Other Party</button>
+      <a class="pill" href="/api/marketplace/projects/${p.id}/agreement.pdf" target="_blank">Download PDF</a>
     </div>
-    ${!alreadySigned && agr.status === "pending_signatures" ? `
+    <p class="error" id="agrRevErr"></p>
+
+    <form id="agrEditForm" class="hidden" style="margin-top:14px; padding-top:14px; border-top:1px solid var(--border);">
+      <h4 style="margin:0 0 8px;">Propose Agreement Changes (creates v${agr.version + 1} for mutual approval)</h4>
+      <div class="two-col">
+        <div><label for="agrFTitle">Project Title</label><input id="agrFTitle" value="${esc(c.project_title)}"></div>
+        <div><label for="agrFAmount">Final Agreed Amount (INR)</label><input id="agrFAmount" type="number" min="500" value="${Number(c.final_amount_inr || 0)}"></div>
+      </div>
+      <label for="agrFDesc">Project Description</label>
+      <input id="agrFDesc" value="${esc(c.project_description)}">
+      <div class="two-col">
+        <div><label for="agrFScope">Scope of Work</label><input id="agrFScope" value="${esc(c.scope_of_work || c.scope_and_deliverables)}"></div>
+        <div><label for="agrFDeliv">Deliverables</label><input id="agrFDeliv" value="${esc(c.deliverables || c.scope_and_deliverables)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFStart">Start Date</label><input id="agrFStart" value="${esc(c.start_date || "")}"></div>
+        <div><label for="agrFDeadline">Delivery Deadline</label><input id="agrFDeadline" value="${esc(c.delivery_deadline)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFRevs">Number of Revisions</label><input id="agrFRevs" value="${esc(c.revisions)}"></div>
+        <div><label for="agrFSup">Support Period</label><input id="agrFSup" value="${esc(c.support_period)}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFPay">Payment Terms</label><input id="agrFPay" value="${esc(c.payment_terms)}"></div>
+        <div><label for="agrFMiles">Payment Milestones</label><input id="agrFMiles" value="${esc(c.payment_milestones || "")}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFCResp">Client Responsibilities</label><input id="agrFCResp" value="${esc(resp.client || "")}"></div>
+        <div><label for="agrFFResp">Freelancer Responsibilities</label><input id="agrFFResp" value="${esc(resp.freelancer || "")}"></div>
+      </div>
+      <div class="two-col">
+        <div><label for="agrFCancel">Cancellation Terms</label><input id="agrFCancel" value="${esc(c.cancellation_terms)}"></div>
+        <div><label for="agrFCond">Additional Conditions</label><input id="agrFCond" value="${esc(c.additional_conditions || "None")}"></div>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <button type="submit" class="pill primary" id="agrProposeBtn">Propose Changes</button>
+        <button type="button" class="pill" id="agrCancelEditBtn">Cancel</button>
+      </div>
+    </form>
+
+    <div id="agrHistoryWrap" class="hidden" style="margin-top:12px;"></div>
+
+    ${bothApproved && !alreadySigned && agr.status === "pending_signatures" ? `
       <div style="margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px;">
         <label for="sigName">Type your full name as electronic signature</label>
         <input id="sigName" maxlength="80" value="${esc(STATE.user?.name || "")}">
@@ -2178,8 +2477,95 @@ function renderAgreementSection(p) {
         </label>
         <button type="button" class="pill primary" id="signAgrBtn" style="margin-top: 10px;">Sign Electronic Agreement</button>
         <p class="error" id="agrErr"></p>
-      </div>` : ""}
+      </div>` : (agr.status === "pending_approval" ? `<p class="hint" style="margin-top:10px;">Signing is locked until both participants approve Agreement v${agr.version}.</p>` : "")}
   `;
+
+  if ($("agrEditToggleBtn")) {
+    $("agrEditToggleBtn").onclick = () => $("agrEditForm")?.classList.toggle("hidden");
+  }
+  if ($("agrCancelEditBtn")) {
+    $("agrCancelEditBtn").onclick = () => $("agrEditForm")?.classList.add("hidden");
+  }
+  if ($("agrMsgOtherBtn")) {
+    $("agrMsgOtherBtn").onclick = () => openDirectChat({
+      projectId: p.id,
+      serviceId: p.service_id,
+      targetUserId: myRole === "client" ? p.freelancer_id : p.client_id,
+    });
+  }
+  if ($("agrApproveRevBtn")) {
+    $("agrApproveRevBtn").onclick = async () => {
+      $("agrRevErr").textContent = "";
+      try {
+        const res = await api(`/api/marketplace/projects/${p.id}/agreement/approve`, { body: { version: agr.version } });
+        STATE.currentProject = res.project;
+        renderProject(res.project);
+        notify("Agreement changes approved.");
+      } catch (e) {
+        $("agrRevErr").textContent = e.message;
+      }
+    };
+  }
+  if ($("agrRejectRevBtn")) {
+    $("agrRejectRevBtn").onclick = async () => {
+      $("agrRevErr").textContent = "";
+      try {
+        await api(`/api/marketplace/projects/${p.id}/agreement/reject`, { body: { version: agr.version, reason: "Requested different terms" } });
+        await openProject(p.id);
+        notify("Proposed changes declined; previous accepted terms remain.");
+      } catch (e) {
+        $("agrRevErr").textContent = e.message;
+      }
+    };
+  }
+  if ($("agrHistoryBtn")) {
+    $("agrHistoryBtn").onclick = async () => {
+      const box = $("agrHistoryWrap");
+      if (!box) return;
+      if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+      const h = await api(`/api/marketplace/projects/${p.id}/agreement/history`);
+      box.innerHTML = `<h4 style="margin:0 0 6px;">Agreement Version History</h4>` + (h.versions || []).map((v) => `
+        <div class="sim-act-item" style="margin-bottom:6px;">
+          <strong>v${v.version} (${esc(v.status)})</strong> · ${inr(v.content.final_amount_inr)} · ${esc(v.content.delivery_deadline)} · ${esc(v.content.support_period)}
+          ${v.proposed_by_name ? `<div class="hint">Proposed by ${esc(v.proposed_by_name)}</div>` : ""}
+        </div>
+      `).join("");
+      box.classList.remove("hidden");
+    };
+  }
+  if ($("agrEditForm")) {
+    $("agrEditForm").onsubmit = async (ev) => {
+      ev.preventDefault();
+      $("agrRevErr").textContent = "";
+      try {
+        const res = await api(`/api/marketplace/projects/${p.id}/agreement/revise`, {
+          body: {
+            base_version: agr.version,
+            project_title: $("agrFTitle").value,
+            project_description: $("agrFDesc").value,
+            scope_of_work: $("agrFScope").value,
+            deliverables: $("agrFDeliv").value,
+            final_amount_inr: Number($("agrFAmount").value),
+            start_date: $("agrFStart").value,
+            delivery_deadline: $("agrFDeadline").value,
+            revisions: $("agrFRevs").value,
+            support_period: $("agrFSup").value,
+            payment_terms: $("agrFPay").value,
+            payment_milestones: $("agrFMiles").value,
+            client_responsibilities: $("agrFCResp").value,
+            freelancer_responsibilities: $("agrFFResp").value,
+            cancellation_terms: $("agrFCancel").value,
+            additional_conditions: $("agrFCond").value,
+          },
+        });
+        STATE.currentProject = res.project;
+        renderProject(res.project);
+        notify(`Proposed Agreement v${res.agreement.version} sent for approval.`);
+      } catch (e) {
+        $("agrRevErr").textContent = e.message;
+      }
+    };
+  }
   if ($("signAgrBtn")) {
     $("signAgrBtn").onclick = async () => {
       $("agrErr").textContent = "";
@@ -2580,18 +2966,42 @@ if ($("saveProfileBtn")) {
   };
 }
 
-async function autoExtractFreelancerNl() {
+const _dirtyFlFields = new Set();
+["sTitle", "sDesc", "sCat", "sPrice", "sFloor", "sDays", "sUnits", "sRevs", "sSup", "sCredit", "sExtension", "sCapacity", "sPayPref", "sStrat", "sDeliverables", "sOptDeliverables"].forEach((fid) => {
+  const el = $(fid);
+  if (el) {
+    el.addEventListener("input", () => _dirtyFlFields.add(fid));
+    el.addEventListener("change", () => _dirtyFlFields.add(fid));
+  }
+});
+
+if ($("flModeAiBtn") && $("flModeManualBtn")) {
+  $("flModeAiBtn").onclick = () => {
+    $("flModeAiBtn").classList.add("active");
+    $("flModeManualBtn").classList.remove("active");
+    $("flAiComposer")?.classList.remove("hidden");
+    $("flNlInput")?.focus();
+  };
+  $("flModeManualBtn").onclick = () => {
+    $("flModeManualBtn").classList.add("active");
+    $("flModeAiBtn").classList.remove("active");
+    $("flAiComposer")?.classList.add("hidden");
+    $("sTitle")?.focus();
+  };
+}
+
+async function autoExtractFreelancerNl(forceAll = false) {
   const txt = ($("flNlInput")?.value || "").trim();
   if (!txt || STATE.profile?.role !== "freelancer") return null;
   try {
     const ex = await api("/api/v2/freelancer/extract", { body: { text: txt } });
-    if (ex.title) $("sTitle").value = ex.title;
-    if (ex.public_description && $("sDesc")) $("sDesc").value = ex.public_description;
-    if (ex.category && $("sCat")) $("sCat").value = ex.category;
-    if (ex.listed_price) $("sPrice").value = ex.listed_price;
-    if (ex.private_min_fee) $("sFloor").value = ex.private_min_fee;
-    if (ex.delivery_days) $("sDays").value = ex.delivery_days;
-    $("flClarify").textContent = ex.clarification_prompt || "Extracted service details — click Activate My AI Agent to go live.";
+    if (ex.title && (forceAll || !_dirtyFlFields.has("sTitle"))) $("sTitle").value = ex.title;
+    if (ex.public_description && $("sDesc") && (forceAll || !_dirtyFlFields.has("sDesc"))) $("sDesc").value = ex.public_description;
+    if (ex.category && $("sCat") && (forceAll || !_dirtyFlFields.has("sCat"))) $("sCat").value = ex.category;
+    if (ex.listed_price && (forceAll || !_dirtyFlFields.has("sPrice"))) $("sPrice").value = ex.listed_price;
+    if (ex.private_min_fee && (forceAll || !_dirtyFlFields.has("sFloor"))) $("sFloor").value = ex.private_min_fee;
+    if (ex.delivery_days && (forceAll || !_dirtyFlFields.has("sDays"))) $("sDays").value = ex.delivery_days;
+    $("flClarify").textContent = ex.clarification_prompt || "Extracted service details — review or edit below, then click Save & Activate AI Agent.";
     return ex;
   } catch (e) {
     $("flClarify").textContent = e.message;
@@ -2630,6 +3040,8 @@ $("serviceForm").onsubmit = async (e) => {
     }
     const editingId = ($("sEditingServiceId")?.value || "").trim();
     const descVal = ($("sDesc")?.value || "").trim() || `${title} — responsive implementation, testing, and support.`;
+    const delivs = ($("sDeliverables")?.value || "").split(",").map((x) => x.trim()).filter(Boolean);
+    const optDelivs = ($("sOptDeliverables")?.value || "").split(",").map((x) => x.trim()).filter(Boolean);
     const payload = {
       title,
       description: descVal,
@@ -2645,11 +3057,15 @@ $("serviceForm").onsubmit = async (e) => {
       capacity: Number($("sCapacity")?.value || 2),
       payment_terms: $("sPayPref")?.value || "50% upfront, 50% on delivery",
       strategy_preference: $("sStrat")?.value || "balanced",
+      deliverables: delivs,
+      optional_deliverables: optDelivs,
     };
     if (editingId) payload.service_id = Number(editingId);
     await api("/api/v2/freelancer/activate", { body: payload });
     $("serviceForm").reset();
+    _dirtyFlFields.clear();
     if ($("sEditingServiceId")) $("sEditingServiceId").value = "";
+    if ($("flActivateLabel")) $("flActivateLabel").textContent = "Save & Activate AI Agent";
     if ($("flNlInput")) $("flNlInput").value = "";
     if ($("flActiveStatus")) $("flActiveStatus").classList.remove("hidden");
     $("svcMsg").textContent = "Your AI agent is active.";
@@ -2694,15 +3110,63 @@ function setHomeInputStatus(mode, text) {
   }
 }
 
-["chipProject", "chipBudget", "chipDeadline", "chipFlex"].forEach((cid) => {
+[
+  "chipProject", "chipBudget", "chipDeadline", "chipFlex",
+  "chipTargetUnits", "chipMinUnits", "chipRevisions", "chipSupport",
+  "chipOptional", "chipPayPref", "chipPriority",
+  "prioPrice", "prioDelivery", "prioScope", "prioRevisions", "prioSupport"
+].forEach((cid) => {
   const el = $(cid);
   if (el) {
     el.addEventListener("input", () => {
       _dirtyChips.add(cid);
-      scheduleMatchPreview(700);
+      if (["chipProject", "chipBudget", "chipDeadline", "chipFlex"].includes(cid)) {
+        scheduleMatchPreview(700);
+      }
     });
+    el.addEventListener("change", () => _dirtyChips.add(cid));
   }
 });
+
+let _clientManualMode = false;
+if ($("clientModeAiBtn") && $("clientModeManualBtn")) {
+  $("clientModeAiBtn").onclick = () => {
+    _clientManualMode = false;
+    $("clientModeAiBtn").classList.add("active");
+    $("clientModeManualBtn").classList.remove("active");
+    $("aiComposer")?.classList.remove("hidden");
+    $("homeNlInput")?.focus();
+  };
+  $("clientModeManualBtn").onclick = () => {
+    _clientManualMode = true;
+    $("clientModeManualBtn").classList.add("active");
+    $("clientModeAiBtn").classList.remove("active");
+    $("liveChipsBar")?.classList.remove("hidden");
+    $("chipProject")?.focus();
+  };
+}
+if ($("clientReExtractBtn")) {
+  $("clientReExtractBtn").onclick = () => {
+    _dirtyChips.clear();
+    runLiveExtraction();
+  };
+}
+if ($("clientResetFormBtn")) {
+  $("clientResetFormBtn").onclick = () => {
+    _dirtyChips.clear();
+    ["homeNlInput", "chipProject", "chipBudget", "chipDeadline", "chipFlex", "chipOptional"].forEach((id) => {
+      if ($(id)) $(id).value = "";
+    });
+    if ($("chipTargetUnits")) $("chipTargetUnits").value = "10";
+    if ($("chipMinUnits")) $("chipMinUnits").value = "7";
+    if ($("chipRevisions")) $("chipRevisions").value = "2";
+    if ($("chipSupport")) $("chipSupport").value = "7";
+    if ($("chipPayPref")) $("chipPayPref").value = "50% upfront, 50% on delivery";
+    if ($("chipPriority")) $("chipPriority").value = "balanced";
+    if (!_clientManualMode) $("liveChipsBar")?.classList.add("hidden");
+    setHomeInputStatus("idle", "Describe your project or use voice input.");
+  };
+}
 
 function autoResizeHomeInput() {
   const ta = $("homeNlInput");
@@ -2780,7 +3244,21 @@ async function runLiveExtraction() {
     if (chipDays) payload.max_days = chipDays;
     if (chipProject) payload.work_summary = chipProject;
 
-    const res = await api("/api/v2/match-preview", { body: payload, signal: ctrl.signal });
+    let res;
+    try {
+      res = await api("/api/v2/match-preview", { body: payload, signal: ctrl.signal });
+    } catch (previewErr) {
+      if (previewErr?.name === "AbortError" || ctrl.signal.aborted) throw previewErr;
+      const ext = await api("/api/v2/brief/extract", { body: { text: snapshot }, signal: ctrl.signal });
+      const extracted = ext.extracted || {};
+      const finalBudget = chipBudget || extracted.max_budget;
+      res = {
+        extracted,
+        ready: Boolean(finalBudget),
+        missing_fields: finalBudget ? [] : ["budget"],
+        matches_count: null,
+      };
+    }
     clearTimeout(_previewStageTimer);
     if (seq !== _extractSeq || ctrl.signal.aborted || ta.value.trim() !== snapshot) return;
     _previewAbort = null;
@@ -2795,22 +3273,22 @@ async function runLiveExtraction() {
       const mList = (ex.mandatory_deliverables || []).join(", ");
       $("chipFlex").value = mList || ex.flexible_summary || "";
     }
+    if (!_dirtyChips.has("chipTargetUnits") && $("chipTargetUnits") && ex.target_units) $("chipTargetUnits").value = ex.target_units;
+    if (!_dirtyChips.has("chipMinUnits") && $("chipMinUnits") && ex.min_units) $("chipMinUnits").value = ex.min_units;
+    if (!_dirtyChips.has("chipRevisions") && $("chipRevisions") && ex.revisions != null) $("chipRevisions").value = ex.revisions;
+    if (!_dirtyChips.has("chipSupport") && $("chipSupport") && ex.support_days != null) $("chipSupport").value = ex.support_days;
+    if (!_dirtyChips.has("chipPriority") && $("chipPriority") && ex.priority) $("chipPriority").value = ex.priority;
 
-    const cnt = Number(res.matches_count || 0);
-    if (cnt === 0) {
-      setHomeInputStatus("warn", "No suitable services found. Try adjusting your request.");
-    } else if (!res.ready && (res.missing_fields || []).includes("budget")) {
-      setHomeInputStatus("warn", "Add your budget to find better matches.");
-    } else if (cnt === 1) {
-      setHomeInputStatus("success", "1 potential match found · Ready to negotiate");
+    if (!res.ready && (res.missing_fields || []).includes("budget")) {
+      setHomeInputStatus("warn", "Add your budget or click Negotiate for Me to continue.");
     } else {
-      setHomeInputStatus("success", `${cnt} potential matches found · Ready to negotiate`);
+      setHomeInputStatus("success", "Click Negotiate for Me to match freelancers and start negotiating.");
     }
   } catch (e) {
     clearTimeout(_previewStageTimer);
     if (e?.name === "AbortError" || ctrl.signal.aborted) return;
     if (seq !== _extractSeq || ta.value.trim() !== snapshot) return;
-    setHomeInputStatus("warn", e.message || "Could not analyze request.");
+    setHomeInputStatus("success", "Click Negotiate for Me to match freelancers and start negotiating.");
   }
 }
 
@@ -2872,8 +3350,17 @@ async function runHomeNegotiateAuto(extraBudget = null) {
   const chipFlex = ($("chipFlex")?.value || "").trim() || null;
   const finalBudget = extraBudget ? Number(extraBudget) : chipBudget;
 
-  if (!instr && !finalBudget) {
-    setHomeInputStatus("warn", "Describe your project or use voice input.");
+  if (!instr && (!finalBudget || !chipProject)) {
+    setHomeInputStatus("warn", "Enter your project title and maximum budget, or describe it above.");
+    $("liveChipsBar")?.classList.remove("hidden");
+    return;
+  }
+  const targetUnitsVal = Number($("chipTargetUnits")?.value || 0) || null;
+  const minUnitsVal = Number($("chipMinUnits")?.value || 0) || null;
+  if (targetUnitsVal && minUnitsVal && minUnitsVal > targetUnitsVal) {
+    setHomeInputStatus("warn", "Minimum acceptable pages cannot exceed target pages.");
+    $("liveChipsBar")?.classList.remove("hidden");
+    if ($("clientAdvBox")) $("clientAdvBox").open = true;
     return;
   }
   if (!STATE.user) {
@@ -2898,7 +3385,26 @@ async function runHomeNegotiateAuto(extraBudget = null) {
     if (finalBudget) payload.max_budget = finalBudget;
     if (chipDays) payload.max_days = chipDays;
     if (chipProject) payload.work_summary = chipProject;
-    if (chipFlex) payload.compromise_notes = chipFlex;
+    if (chipFlex) {
+      payload.compromise_notes = chipFlex;
+      payload.mandatory_deliverables = chipFlex.split(",").map((x) => x.trim()).filter(Boolean);
+    }
+    if (targetUnitsVal) payload.target_units = targetUnitsVal;
+    if (minUnitsVal) payload.min_units = minUnitsVal;
+    if (_dirtyChips.has("chipRevisions") && $("chipRevisions")?.value !== "") payload.revisions = Number($("chipRevisions").value);
+    if (_dirtyChips.has("chipSupport") && $("chipSupport")?.value !== "") payload.support_days = Number($("chipSupport").value);
+    if ($("chipOptional")?.value.trim()) {
+      payload.optional_deliverables = $("chipOptional").value.split(",").map((x) => x.trim()).filter(Boolean);
+    }
+    if ($("chipPayPref")?.value.trim()) payload.payment_terms = $("chipPayPref").value.trim();
+    if ($("chipPriority")?.value) payload.priority = $("chipPriority").value;
+    payload.requirement_priorities = {
+      price: $("prioPrice")?.value || "must",
+      delivery: $("prioDelivery")?.value || "important",
+      scope: $("prioScope")?.value || "important",
+      revisions: $("prioRevisions")?.value || "flexible",
+      support: $("prioSupport")?.value || "flexible",
+    };
 
     const res = await api("/api/v2/negotiate-auto", { body: payload });
     STATE.lastAlternatives = res.alternatives || [];
@@ -2931,6 +3437,232 @@ async function runHomeNegotiateAuto(extraBudget = null) {
 }
 
 if ($("homeGoBtn")) $("homeGoBtn").onclick = () => runHomeNegotiateAuto(null);
+
+// ------------------------------------------------------------ Direct Client-Freelancer Messaging ---
+let _msgConvs = [];
+let _activeConvId = null;
+let _activeConvMeta = null;
+let _lastMsgId = 0;
+let _msgPollTimer = null;
+
+function stopMessagesPoll() {
+  if (_msgPollTimer) {
+    clearInterval(_msgPollTimer);
+    _msgPollTimer = null;
+  }
+}
+
+async function refreshUnreadMessagesBadge() {
+  if (!STATE.user) {
+    if ($("msgUnreadBadge")) $("msgUnreadBadge").classList.add("hidden");
+    return;
+  }
+  try {
+    const res = await api("/api/messages/unread-count");
+    const cnt = Number(res.unread_count || 0);
+    if ($("msgUnreadBadge")) {
+      $("msgUnreadBadge").textContent = String(cnt);
+      $("msgUnreadBadge").classList.toggle("hidden", cnt === 0);
+    }
+  } catch { /* ignore */ }
+}
+
+function renderMsgBubbleEl(m) {
+  const mine = STATE.user && m.sender_id === STATE.user.id;
+  const when = new Date((m.created_at || Date.now() / 1000) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const wrap = document.createElement("div");
+  wrap.className = `msg-bubble-wrap ${mine ? "mine" : "theirs"}`;
+  wrap.dataset.msgId = String(m.id);
+
+  const bubble = document.createElement("div");
+  bubble.className = "msg-bubble";
+  bubble.textContent = m.message;
+
+  const meta = document.createElement("div");
+  meta.className = "msg-bubble-time";
+  const status = mine ? (m.read_at ? " · Read" : " · Sent") : "";
+  meta.textContent = `${m.sender_name || ""} · ${when}${status}`;
+
+  wrap.appendChild(bubble);
+  wrap.appendChild(meta);
+  return wrap;
+}
+
+function renderConversationList() {
+  const listEl = $("msgConvList");
+  if (!listEl) return;
+  if (!_msgConvs.length) {
+    listEl.innerHTML = `<p class="hint" style="padding:14px;">No conversations yet.</p>`;
+    return;
+  }
+  listEl.innerHTML = _msgConvs.map((c) => {
+    const peer = STATE.user && c.client_id === STATE.user.id ? c.freelancer_name : c.client_name;
+    const unread = Number(c.unread_count || 0);
+    const active = c.id === _activeConvId ? "active" : "";
+    return `
+      <button type="button" class="msg-conv-item ${active}" data-conv-id="${c.id}">
+        <div class="row" style="justify-content:space-between;">
+          <strong style="font-size:13px;">${esc(peer)}</strong>
+          ${unread ? `<span class="badge warn">${unread}</span>` : ""}
+        </div>
+        <div class="hint" style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(c.service_title || "Direct Inquiry")}</div>
+      </button>
+    `;
+  }).join("");
+  listEl.querySelectorAll("[data-conv-id]").forEach((btn) => {
+    btn.onclick = () => selectConversation(Number(btn.dataset.convId));
+  });
+}
+
+async function selectConversation(convId, incremental = false) {
+  _activeConvId = convId;
+  renderConversationList();
+  try {
+    const afterId = incremental ? _lastMsgId : 0;
+    const data = await api(`/api/messages/conversations/${convId}?after_id=${afterId}`);
+    const conv = data.conversation;
+    _activeConvMeta = conv;
+    const peer = STATE.user && conv.client_id === STATE.user.id ? conv.freelancer_name : conv.client_name;
+    if ($("msgPeerAvatar")) $("msgPeerAvatar").textContent = (peer || "?").slice(0, 1).toUpperCase();
+    if ($("msgPeerName")) $("msgPeerName").textContent = peer || "Participant";
+    if ($("msgPeerSub")) $("msgPeerSub").textContent = `${conv.service_title || "Direct Inquiry"} · Private human chat`;
+
+    const ctxBtn = $("msgContextNegBtn");
+    if (ctxBtn) {
+      if (conv.neg_id) {
+        ctxBtn.classList.remove("hidden");
+        ctxBtn.textContent = "Return to Negotiation";
+        ctxBtn.onclick = () => {
+          $("messagesDialog")?.close();
+          stopMessagesPoll();
+          openV2Simulation(conv.neg_id);
+        };
+      } else if (conv.service_id && STATE.profile?.role === "client") {
+        ctxBtn.classList.remove("hidden");
+        ctxBtn.textContent = "Start AI Negotiation";
+        ctxBtn.onclick = () => {
+          $("messagesDialog")?.close();
+          stopMessagesPoll();
+          startNegotiation(conv.service_id);
+        };
+      } else {
+        ctxBtn.classList.add("hidden");
+      }
+    }
+
+    const thread = $("msgThread");
+    if (thread) {
+      if (!incremental) {
+        thread.innerHTML = "";
+        _lastMsgId = 0;
+      }
+      const msgs = data.messages || [];
+      if (!msgs.length && !incremental) {
+        thread.innerHTML = `<p class="hint" style="margin:auto;">No messages yet. Say hello to start discussing scope or terms.</p>`;
+      } else if (msgs.length) {
+        if (!incremental && thread.querySelector("p.hint")) thread.innerHTML = "";
+        const nearBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+        msgs.forEach((m) => {
+          if (!thread.querySelector(`[data-msg-id="${m.id}"]`)) {
+            thread.appendChild(renderMsgBubbleEl(m));
+          }
+          _lastMsgId = Math.max(_lastMsgId, Number(m.id));
+        });
+        if (!incremental || nearBottom) {
+          thread.scrollTop = thread.scrollHeight;
+        }
+      }
+    }
+    await api(`/api/messages/conversations/${convId}/read`, { method: "POST" });
+    refreshUnreadMessagesBadge();
+  } catch (e) {
+    if ($("msgStatusLine")) $("msgStatusLine").textContent = e.message || "Could not load conversation.";
+  }
+}
+
+async function openDirectChat(opts = {}) {
+  if (!STATE.user) return openAuth(true);
+  const dlg = $("messagesDialog");
+  if (!dlg) return;
+  try {
+    if (opts.convId) {
+      _activeConvId = Number(opts.convId);
+    } else if (opts.serviceId || opts.projectId || opts.targetUserId) {
+      const created = await api("/api/messages/conversations", {
+        body: {
+          service_id: opts.serviceId || null,
+          project_id: opts.projectId || null,
+          neg_id: opts.negId || null,
+          target_user_id: opts.targetUserId || null,
+        },
+      });
+      _activeConvId = created.conversation.id;
+    }
+    const listRes = await api("/api/messages/conversations");
+    _msgConvs = listRes.conversations || [];
+    if (!_activeConvId && _msgConvs.length) _activeConvId = _msgConvs[0].id;
+    renderConversationList();
+    if (!dlg.open) dlg.showModal();
+    if (_activeConvId) await selectConversation(_activeConvId, false);
+    stopMessagesPoll();
+    _msgPollTimer = setInterval(async () => {
+      if (!dlg.open) { stopMessagesPoll(); return; }
+      if (_activeConvId) await selectConversation(_activeConvId, true);
+    }, 2000);
+  } catch (e) {
+    notify(e.message || "Could not open messages.", "error");
+  }
+}
+
+if ($("navMessagesBtn")) $("navMessagesBtn").onclick = () => openDirectChat({});
+if ($("closeMessagesDlg")) {
+  $("closeMessagesDlg").onclick = () => {
+    stopMessagesPoll();
+    $("messagesDialog")?.close();
+  };
+}
+if ($("msgRefreshBtn")) {
+  $("msgRefreshBtn").onclick = async () => {
+    const res = await api("/api/messages/conversations");
+    _msgConvs = res.conversations || [];
+    renderConversationList();
+    if (_activeConvId) await selectConversation(_activeConvId, true);
+  };
+}
+if ($("msgInput")) {
+  $("msgInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("msgComposeForm")?.requestSubmit();
+    }
+  });
+}
+if ($("msgComposeForm")) {
+  $("msgComposeForm").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!_activeConvId) {
+      if ($("msgStatusLine")) $("msgStatusLine").textContent = "Select a conversation first.";
+      return;
+    }
+    const txt = ($("msgInput")?.value || "").trim();
+    if (!txt) return;
+    const clientMsgId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    $("msgSendBtn").disabled = true;
+    if ($("msgStatusLine")) $("msgStatusLine").textContent = "Sending...";
+    try {
+      await api(`/api/messages/conversations/${_activeConvId}/messages`, {
+        body: { message: txt, client_message_id: clientMsgId },
+      });
+      $("msgInput").value = "";
+      if ($("msgStatusLine")) $("msgStatusLine").textContent = "Delivered";
+      await selectConversation(_activeConvId, true);
+    } catch (err) {
+      if ($("msgStatusLine")) $("msgStatusLine").textContent = `Send failed (${err.message}). Press Send to retry.`;
+    } finally {
+      $("msgSendBtn").disabled = false;
+    }
+  };
+}
 if ($("navBrowseOpt")) {
   $("navBrowseOpt").onclick = (ev) => {
     ev.preventDefault();

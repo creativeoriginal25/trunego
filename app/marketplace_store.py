@@ -78,6 +78,16 @@ CREATE TABLE IF NOT EXISTS agreements (
   content_json TEXT NOT NULL,
   content_hash TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending_signatures',
+  proposed_by_id INTEGER,
+  proposed_by_role TEXT NOT NULL DEFAULT '',
+  proposed_by_name TEXT NOT NULL DEFAULT '',
+  previous_version INTEGER,
+  client_approved INTEGER NOT NULL DEFAULT 1,
+  freelancer_approved INTEGER NOT NULL DEFAULT 1,
+  client_approved_at REAL,
+  freelancer_approved_at REAL,
+  rejection_reason TEXT NOT NULL DEFAULT '',
+  diff_json TEXT NOT NULL DEFAULT '[]',
   created REAL NOT NULL,
   UNIQUE (project_id, version)
 );
@@ -121,6 +131,45 @@ CREATE TABLE IF NOT EXISTS payment_events (
   verified INTEGER NOT NULL DEFAULT 0,
   created REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS direct_conversations (
+  id INTEGER PRIMARY KEY,
+  client_id INTEGER NOT NULL REFERENCES users(id),
+  freelancer_id INTEGER NOT NULL REFERENCES users(id),
+  service_id INTEGER,
+  project_id INTEGER,
+  neg_id TEXT,
+  title TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_direct_conv_client ON direct_conversations(client_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_direct_conv_freelancer ON direct_conversations(freelancer_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS direct_messages (
+  id INTEGER PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES direct_conversations(id) ON DELETE CASCADE,
+  sender_id INTEGER NOT NULL REFERENCES users(id),
+  message TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  read_at REAL,
+  client_message_id TEXT,
+  UNIQUE (conversation_id, sender_id, client_message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_direct_msg_conv ON direct_messages(conversation_id, id);
+
+CREATE TABLE IF NOT EXISTS user_notifications (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  target_type TEXT NOT NULL DEFAULT '',
+  target_id TEXT NOT NULL DEFAULT '',
+  read_at REAL,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_notifs_user ON user_notifications(user_id, read_at, id DESC);
 """
 
 _SEED_SERVICES = [
@@ -150,6 +199,21 @@ def init_schema() -> None:
     with store._lock:
         db = store._db()
         db.executescript(_MARKETPLACE_SCHEMA)
+        agr_cols = {r[1] for r in db.execute("PRAGMA table_info(agreements)").fetchall()}
+        for col_def in (
+            ("proposed_by_id", "INTEGER"),
+            ("proposed_by_role", "TEXT NOT NULL DEFAULT ''"),
+            ("proposed_by_name", "TEXT NOT NULL DEFAULT ''"),
+            ("previous_version", "INTEGER"),
+            ("client_approved", "INTEGER NOT NULL DEFAULT 1"),
+            ("freelancer_approved", "INTEGER NOT NULL DEFAULT 1"),
+            ("client_approved_at", "REAL"),
+            ("freelancer_approved_at", "REAL"),
+            ("rejection_reason", "TEXT NOT NULL DEFAULT ''"),
+            ("diff_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col_def[0] not in agr_cols:
+                db.execute(f"ALTER TABLE agreements ADD COLUMN {col_def[0]} {col_def[1]}")
         count = db.execute("SELECT COUNT(*) FROM services").fetchone()[0]
         if count == 0:
             now = time.time()
@@ -419,18 +483,51 @@ def update_project(project_id: int, **fields) -> Optional[dict]:
 
 
 # ---------------------------------------------------------- agreements ---
-def create_agreement(project_id: int, agreement_uid: str, version: int, content: dict, content_hash: str) -> dict:
+def create_agreement(
+    project_id: int,
+    agreement_uid: str,
+    version: int,
+    content: dict,
+    content_hash: str,
+    *,
+    status: str = "pending_signatures",
+    proposed_by_id: Optional[int] = None,
+    proposed_by_role: str = "",
+    proposed_by_name: str = "",
+    previous_version: Optional[int] = None,
+    client_approved: int = 1,
+    freelancer_approved: int = 1,
+    diff_fields: Optional[list] = None,
+    expected_latest_version: Optional[int] = None,
+) -> dict:
     now = time.time()
+    c_app_at = now if client_approved else None
+    f_app_at = now if freelancer_approved else None
     with store._lock:
         db = store._db()
+        if expected_latest_version is not None:
+            latest = db.execute(
+                "SELECT version FROM agreements WHERE project_id=? ORDER BY version DESC LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            if latest and int(latest["version"]) != int(expected_latest_version):
+                raise ValueError("STALE_VERSION")
         if version > 1:
-            db.execute("UPDATE agreements SET status='superseded' WHERE project_id=? AND status='pending_signatures'",
-                       (project_id,))
+            db.execute(
+                "UPDATE agreements SET status='superseded' WHERE project_id=? AND status IN ('pending_signatures', 'pending_approval')",
+                (project_id,),
+            )
         cur = db.execute(
-            "INSERT INTO agreements (agreement_uid, project_id, version, content_json, content_hash, status, created) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (agreement_uid, project_id, version, json.dumps(content, ensure_ascii=False), content_hash,
-             "pending_signatures", now),
+            "INSERT INTO agreements (agreement_uid, project_id, version, content_json, content_hash, status, "
+            "proposed_by_id, proposed_by_role, proposed_by_name, previous_version, "
+            "client_approved, freelancer_approved, client_approved_at, freelancer_approved_at, diff_json, created) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                agreement_uid, project_id, version, json.dumps(content, ensure_ascii=False), content_hash,
+                status, proposed_by_id, proposed_by_role, proposed_by_name, previous_version,
+                client_approved, freelancer_approved, c_app_at, f_app_at,
+                json.dumps(diff_fields or [], ensure_ascii=False), now,
+            ),
         )
         db.commit()
         aid = cur.lastrowid
@@ -438,6 +535,7 @@ def create_agreement(project_id: int, agreement_uid: str, version: int, content:
 
 
 def _agreement_dict(row, sigs: list) -> dict:
+    keys = row.keys()
     return {
         "id": row["id"],
         "agreement_uid": row["agreement_uid"],
@@ -446,6 +544,16 @@ def _agreement_dict(row, sigs: list) -> dict:
         "content": json.loads(row["content_json"]),
         "content_hash": row["content_hash"],
         "status": row["status"],
+        "proposed_by_id": row["proposed_by_id"] if "proposed_by_id" in keys else None,
+        "proposed_by_role": row["proposed_by_role"] if "proposed_by_role" in keys else "",
+        "proposed_by_name": row["proposed_by_name"] if "proposed_by_name" in keys else "",
+        "previous_version": row["previous_version"] if "previous_version" in keys else None,
+        "client_approved": bool(row["client_approved"]) if "client_approved" in keys else True,
+        "freelancer_approved": bool(row["freelancer_approved"]) if "freelancer_approved" in keys else True,
+        "client_approved_at": row["client_approved_at"] if "client_approved_at" in keys else None,
+        "freelancer_approved_at": row["freelancer_approved_at"] if "freelancer_approved_at" in keys else None,
+        "rejection_reason": row["rejection_reason"] if "rejection_reason" in keys else "",
+        "diff": json.loads(row["diff_json"]) if "diff_json" in keys and row["diff_json"] else [],
         "created": row["created"],
         "signatures": [
             {
@@ -460,6 +568,67 @@ def _agreement_dict(row, sigs: list) -> dict:
             for s in sigs
         ],
     }
+
+
+def list_agreement_versions(project_id: int) -> list[dict]:
+    init_schema()
+    with store._lock:
+        db = store._db()
+        rows = db.execute("SELECT * FROM agreements WHERE project_id=? ORDER BY version DESC", (project_id,)).fetchall()
+        out = []
+        for row in rows:
+            sigs = db.execute("SELECT * FROM agreement_signatures WHERE agreement_id=? ORDER BY signed_at", (row["id"],)).fetchall()
+            out.append(_agreement_dict(row, sigs))
+        return out
+
+
+def get_agreement_by_version(project_id: int, version: int) -> Optional[dict]:
+    init_schema()
+    with store._lock:
+        db = store._db()
+        row = db.execute("SELECT * FROM agreements WHERE project_id=? AND version=?", (project_id, version)).fetchone()
+        if not row:
+            return None
+        sigs = db.execute("SELECT * FROM agreement_signatures WHERE agreement_id=? ORDER BY signed_at", (row["id"],)).fetchall()
+        return _agreement_dict(row, sigs)
+
+
+def get_last_accepted_agreement(project_id: int) -> Optional[dict]:
+    init_schema()
+    with store._lock:
+        db = store._db()
+        row = db.execute(
+            "SELECT * FROM agreements WHERE project_id=? AND client_approved=1 AND freelancer_approved=1 "
+            "AND status != 'rejected' ORDER BY version DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        if not row:
+            return None
+        sigs = db.execute("SELECT * FROM agreement_signatures WHERE agreement_id=? ORDER BY signed_at", (row["id"],)).fetchall()
+        return _agreement_dict(row, sigs)
+
+
+def approve_agreement_version(agreement_id: int, role: str) -> dict:
+    now = time.time()
+    with store._lock:
+        db = store._db()
+        if role == "client":
+            db.execute("UPDATE agreements SET client_approved=1, client_approved_at=COALESCE(client_approved_at, ?) WHERE id=?", (now, agreement_id))
+        else:
+            db.execute("UPDATE agreements SET freelancer_approved=1, freelancer_approved_at=COALESCE(freelancer_approved_at, ?) WHERE id=?", (now, agreement_id))
+        row = db.execute("SELECT client_approved, freelancer_approved, status FROM agreements WHERE id=?", (agreement_id,)).fetchone()
+        if row and row["client_approved"] and row["freelancer_approved"] and row["status"] == "pending_approval":
+            db.execute("UPDATE agreements SET status='pending_signatures' WHERE id=?", (agreement_id,))
+        db.commit()
+    return get_agreement_by_id(agreement_id)
+
+
+def reject_agreement_version(agreement_id: int, reason: str = "") -> dict:
+    with store._lock:
+        db = store._db()
+        db.execute("UPDATE agreements SET status='rejected', rejection_reason=? WHERE id=?", (reason[:300], agreement_id))
+        db.commit()
+    return get_agreement_by_id(agreement_id)
 
 
 def get_agreement_by_id(agreement_id: int) -> Optional[dict]:
@@ -582,3 +751,182 @@ def record_payment_event(event_id: Optional[str], order_id: Optional[str], payme
         )
         db.commit()
     return True
+
+
+# ---------------------------------------------- direct messaging & notifs ---
+def get_or_create_conversation(
+    client_id: int,
+    freelancer_id: int,
+    service_id: Optional[int] = None,
+    project_id: Optional[int] = None,
+    neg_id: Optional[str] = None,
+    title: str = "",
+) -> dict:
+    init_schema()
+    now = time.time()
+    with store._lock:
+        db = store._db()
+        row = db.execute(
+            "SELECT * FROM direct_conversations WHERE client_id=? AND freelancer_id=? AND COALESCE(service_id, 0)=COALESCE(?, 0) LIMIT 1",
+            (client_id, freelancer_id, service_id),
+        ).fetchone()
+        if row:
+            # Attach project_id / neg_id if newly linked
+            if (project_id and not row["project_id"]) or (neg_id and not row["neg_id"]):
+                db.execute(
+                    "UPDATE direct_conversations SET project_id=COALESCE(project_id, ?), neg_id=COALESCE(neg_id, ?), updated_at=? WHERE id=?",
+                    (project_id, neg_id, now, row["id"]),
+                )
+                db.commit()
+                row = db.execute("SELECT * FROM direct_conversations WHERE id=?", (row["id"],)).fetchone()
+            return dict(row)
+        cur = db.execute(
+            "INSERT INTO direct_conversations (client_id, freelancer_id, service_id, project_id, neg_id, title, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (client_id, freelancer_id, service_id, project_id, neg_id, title[:160], now, now),
+        )
+        db.commit()
+        row = db.execute("SELECT * FROM direct_conversations WHERE id=?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+def get_conversation_for_user(conv_id: int, user_id: int) -> Optional[dict]:
+    init_schema()
+    with store._lock:
+        row = store._db().execute("SELECT * FROM direct_conversations WHERE id=?", (conv_id,)).fetchone()
+    if not row:
+        return None
+    if user_id not in (row["client_id"], row["freelancer_id"]):
+        raise PermissionError("Unauthorized access to this conversation.")
+    return dict(row)
+
+
+def list_conversations_for_user(user_id: int) -> list[dict]:
+    init_schema()
+    with store._lock:
+        db = store._db()
+        rows = db.execute(
+            "SELECT c.*, uc.name AS client_name, uf.name AS freelancer_name, "
+            "COALESCE(s.title, c.title, 'Direct Inquiry') AS service_title, "
+            "(SELECT COUNT(*) FROM direct_messages m WHERE m.conversation_id=c.id AND m.sender_id!=? AND m.read_at IS NULL) AS unread_count, "
+            "(SELECT m.message FROM direct_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message, "
+            "(SELECT m.created_at FROM direct_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message_at "
+            "FROM direct_conversations c "
+            "JOIN users uc ON uc.id = c.client_id "
+            "JOIN users uf ON uf.id = c.freelancer_id "
+            "LEFT JOIN services s ON s.id = c.service_id "
+            "WHERE c.client_id=? OR c.freelancer_id=? "
+            "ORDER BY COALESCE(last_message_at, c.updated_at) DESC",
+            (user_id, user_id, user_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_messages(conv_id: int, after_id: int = 0) -> list[dict]:
+    init_schema()
+    with store._lock:
+        rows = store._db().execute(
+            "SELECT m.*, u.name AS sender_name FROM direct_messages m "
+            "JOIN users u ON u.id = m.sender_id "
+            "WHERE m.conversation_id=? AND m.id>? ORDER BY m.id ASC",
+            (conv_id, int(after_id)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def send_direct_message(conv_id: int, sender_id: int, message: str, client_message_id: Optional[str] = None) -> tuple[dict, bool]:
+    """Insert a direct message idempotently; returns (msg_dict, created_new)."""
+    init_schema()
+    now = time.time()
+    clean_cid = (client_message_id or "").strip() or None
+    with store._lock:
+        db = store._db()
+        if clean_cid:
+            existing = db.execute(
+                "SELECT m.*, u.name AS sender_name FROM direct_messages m JOIN users u ON u.id = m.sender_id "
+                "WHERE m.conversation_id=? AND m.sender_id=? AND m.client_message_id=?",
+                (conv_id, sender_id, clean_cid),
+            ).fetchone()
+            if existing:
+                return dict(existing), False
+        cur = db.execute(
+            "INSERT INTO direct_messages (conversation_id, sender_id, message, created_at, client_message_id) "
+            "VALUES (?,?,?,?,?)",
+            (conv_id, sender_id, message, now, clean_cid),
+        )
+        db.execute("UPDATE direct_conversations SET updated_at=? WHERE id=?", (now, conv_id))
+        db.commit()
+        row = db.execute(
+            "SELECT m.*, u.name AS sender_name FROM direct_messages m JOIN users u ON u.id = m.sender_id WHERE m.id=?",
+            (cur.lastrowid,),
+        ).fetchone()
+    return dict(row), True
+
+
+def mark_conversation_read(conv_id: int, reader_id: int) -> int:
+    init_schema()
+    now = time.time()
+    with store._lock:
+        db = store._db()
+        cur = db.execute(
+            "UPDATE direct_messages SET read_at=? WHERE conversation_id=? AND sender_id!=? AND read_at IS NULL",
+            (now, conv_id, reader_id),
+        )
+        db.commit()
+        return cur.rowcount
+
+
+def count_unread_messages(user_id: int) -> int:
+    init_schema()
+    with store._lock:
+        row = store._db().execute(
+            "SELECT COUNT(*) FROM direct_messages m "
+            "JOIN direct_conversations c ON c.id = m.conversation_id "
+            "WHERE (c.client_id=? OR c.freelancer_id=?) AND m.sender_id!=? AND m.read_at IS NULL",
+            (user_id, user_id, user_id),
+        ).fetchone()
+    return int(row[0] if row else 0)
+
+
+def add_notification(
+    user_id: int,
+    kind: str,
+    title: str,
+    body: str,
+    target_type: str = "",
+    target_id: str = "",
+) -> dict:
+    init_schema()
+    now = time.time()
+    with store._lock:
+        db = store._db()
+        cur = db.execute(
+            "INSERT INTO user_notifications (user_id, kind, title, body, target_type, target_id, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (user_id, kind, title[:120], body[:400], target_type, str(target_id), now),
+        )
+        db.commit()
+        row = db.execute("SELECT * FROM user_notifications WHERE id=?", (cur.lastrowid,)).fetchone()
+    return dict(row)
+
+
+def list_notifications(user_id: int, limit: int = 40) -> list[dict]:
+    init_schema()
+    with store._lock:
+        rows = store._db().execute(
+            "SELECT * FROM user_notifications WHERE user_id=? ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def mark_notifications_read(user_id: int, notification_id: Optional[int] = None) -> None:
+    init_schema()
+    now = time.time()
+    with store._lock:
+        db = store._db()
+        if notification_id is not None:
+            db.execute("UPDATE user_notifications SET read_at=? WHERE id=? AND user_id=?", (now, notification_id, user_id))
+        else:
+            db.execute("UPDATE user_notifications SET read_at=? WHERE user_id=? AND read_at IS NULL", (now, user_id))
+        db.commit()

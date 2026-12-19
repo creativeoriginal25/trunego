@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS trunego_sessions (
   pending_approval_json TEXT,
   human_history_json TEXT NOT NULL DEFAULT '[]',
   project_id INTEGER,
+  instruction_revision INTEGER NOT NULL DEFAULT 1,
   created REAL NOT NULL,
   updated REAL NOT NULL
 );
@@ -124,8 +125,12 @@ def _step_lock(neg_id: str) -> threading.RLock:
 
 def init_schema() -> None:
     with store._lock:
-        store._db().executescript(_SCHEMA)
-        store._db().commit()
+        db = store._db()
+        db.executescript(_SCHEMA)
+        cols = {r[1] for r in db.execute("PRAGMA table_info(trunego_sessions)").fetchall()}
+        if "instruction_revision" not in cols:
+            db.execute("ALTER TABLE trunego_sessions ADD COLUMN instruction_revision INTEGER NOT NULL DEFAULT 1")
+        db.commit()
 
 
 class AgentDecisionOut(BaseModel):
@@ -214,9 +219,17 @@ def _feasible_packages(brief: dict, policy: dict) -> list[dict]:
             })
 
     prio = brief.get("priority", "scope")
+    c_cap = max(1, int(brief.get("max_budget", 25000)))
+    c_tu = max(1, int(brief.get("target_units", 10)))
+    c_md = max(1, int(brief.get("max_days", 14)))
     key_fn = (
         (lambda p: (p["min_price"], -p["scope_units"], p["delivery_days"])) if prio == "price" else
         (lambda p: (p["delivery_days"], -p["scope_units"], p["min_price"])) if prio == "speed" else
+        (lambda p: -(
+            0.34 * max(0.0, (c_cap - p["min_price"]) / c_cap)
+            + 0.33 * (p["scope_units"] / c_tu)
+            + 0.33 * max(0.0, (c_md - p["delivery_days"] + 1) / c_md)
+        )) if prio == "balanced" else
         (lambda p: (-p["scope_units"], p["min_price"], p["delivery_days"]))
     )
     return sorted(out, key=key_fn)
@@ -835,6 +848,7 @@ def step_negotiation(neg_id: str, pace_s: float = 0.0) -> dict:
                 latest = get_session_row(neg_id)
                 if not latest or latest["paused"] or latest["status"] not in RUNNABLE_STATES:
                     return latest
+                turn_inst_rev = int(latest.get("instruction_revision") or 1)
 
                 own_last = next((t for t in reversed(turns) if t["role"] == role), None)
                 opp_last = next((t for t in reversed(turns) if t["role"] != role), None)
@@ -856,8 +870,13 @@ def step_negotiation(neg_id: str, pace_s: float = 0.0) -> dict:
 
                 with store._lock:
                     db = store._db()
-                    live_check = db.execute("SELECT status, paused FROM trunego_sessions WHERE neg_id=?", (neg_id,)).fetchone()
-                    if not live_check or live_check["paused"] or live_check["status"] not in RUNNABLE_STATES:
+                    live_check = db.execute("SELECT status, paused, instruction_revision FROM trunego_sessions WHERE neg_id=?", (neg_id,)).fetchone()
+                    if (
+                        not live_check
+                        or live_check["paused"]
+                        or live_check["status"] not in RUNNABLE_STATES
+                        or int(live_check["instruction_revision"] or 1) != turn_inst_rev
+                    ):
                         return get_session_row(neg_id)
                     db.execute(
                         "INSERT INTO trunego_turns "
@@ -1131,6 +1150,156 @@ def resume_session(neg_id: str, user_id: int, pace_s: float = 0.0) -> dict:
     return step_negotiation(neg_id, pace_s=pace_s)
 
 
+def parse_intervention_instruction(role: str, text: str) -> dict:
+    """Parse private human instruction text into safe structured policy updates."""
+    raw = (text or "").strip()
+    if not raw:
+        return {"supported": True, "changes": {}, "summary": [], "unsupported_note": ""}
+    s = raw.lower()
+    changes: dict = {}
+    summary: list[str] = []
+
+    if role == "client":
+        if any(p in s for p in ("do not increase", "don't increase", "keep budget", "cap")):
+            changes["lock_budget"] = True
+            summary.append("Keep maximum budget locked")
+        if any(p in s for p in ("reduc", "smaller scope", "fewer pages", "optional pages")):
+            changes["priority"] = "price"
+            summary.append("Prioritize cost reduction / flexible optional pages")
+        if any(p in s for p in ("speed", "faster", "urgent", "delivery")):
+            changes["priority"] = "speed"
+            summary.append("Prioritize faster delivery")
+        if "balanced" in s:
+            changes["priority"] = "balanced"
+            summary.append("Switch to balanced priority")
+    else:
+        if any(p in s for p in ("longer delivery", "extend delivery", "instead of reducing")):
+            changes["strategy_preference"] = "firm"
+            summary.append("Hold fee firm and offer flexible delivery instead")
+        if any(p in s for p in ("faster deal", "accept faster", "cooperative", "flexible")):
+            changes["strategy_preference"] = "cooperative"
+            summary.append("Use cooperative concession pace")
+        if "balanced" in s:
+            changes["strategy_preference"] = "balanced"
+            summary.append("Use balanced negotiation strategy")
+
+    if not summary:
+        return {
+            "supported": False,
+            "changes": {},
+            "summary": [],
+            "unsupported_note": "Instruction was not recognized automatically. Use the structured fields below or rephrase (e.g., 'Do not increase my budget. Try reducing optional pages.' or 'Prioritize delivery speed.').",
+        }
+    return {"supported": True, "changes": changes, "summary": summary, "unsupported_note": ""}
+
+
+def apply_owner_intervention(
+    neg_id: str,
+    user_id: int,
+    updates: dict,
+    instruction_text: str = "",
+    run_sync: bool = False,
+    pace_s: float = 0.0,
+) -> tuple[dict, dict]:
+    """Pause-safe, owner-only mid-negotiation instruction & parameter update with revision increment."""
+    row = get_session_row(neg_id)
+    if not row:
+        raise ValueError("Negotiation not found.")
+    if user_id not in (row["client_id"], row["freelancer_id"]):
+        raise PermissionError("Only an authorized negotiation participant can intervene.")
+    if row["status"] in TERMINAL_STATES:
+        raise ValueError("Negotiation has already finished.")
+
+    role = "client" if user_id == row["client_id"] else "freelancer"
+    parsed = parse_intervention_instruction(role, instruction_text)
+    if instruction_text.strip() and not parsed["supported"] and not updates:
+        raise ValueError(parsed["unsupported_note"])
+
+    with _step_lock(neg_id):
+        with store._lock:
+            db = store._db()
+            row = db.execute("SELECT * FROM trunego_sessions WHERE neg_id=?", (neg_id,)).fetchone()
+            brief = json.loads(row["client_brief_json"])
+            policy = json.loads(row["freelancer_policy_json"])
+            state = json.loads(row["state_json"])
+            history = json.loads(row["human_history_json"] or "[]")
+
+            if role == "client":
+                if updates.get("max_budget") is not None:
+                    val = int(updates["max_budget"])
+                    if val < 500 or val > 10_000_000:
+                        raise ValueError("Maximum budget must be between ₹500 and ₹10,000,000.")
+                    brief["max_budget"] = val
+                if updates.get("max_days") is not None:
+                    val = int(updates["max_days"])
+                    if val < 1 or val > 365:
+                        raise ValueError("Delivery deadline must be between 1 and 365 days.")
+                    brief["max_days"] = val
+                if updates.get("min_units") is not None:
+                    val = int(updates["min_units"])
+                    if val < 1 or val > int(brief.get("target_units", 200)):
+                        raise ValueError("Minimum scope cannot exceed target scope.")
+                    brief["min_units"] = val
+                if updates.get("revisions") is not None:
+                    brief["revisions"] = max(0, min(30, int(updates["revisions"])))
+                if updates.get("support_days") is not None:
+                    brief["support_days"] = max(0, min(365, int(updates["support_days"])))
+                if updates.get("priority") in ("scope", "price", "speed", "balanced"):
+                    brief["priority"] = updates["priority"]
+                elif parsed["changes"].get("priority"):
+                    brief["priority"] = parsed["changes"]["priority"]
+                if instruction_text.strip():
+                    brief["human_instruction"] = instruction_text.strip()[:240]
+            else:
+                if updates.get("quote") is not None:
+                    q_val = int(updates["quote"])
+                    if q_val < 500 or q_val > 10_000_000:
+                        raise ValueError("Proposed price must be between ₹500 and ₹10,000,000.")
+                    policy["quote"] = q_val
+                if updates.get("floor") is not None:
+                    f_val = int(updates["floor"])
+                    if f_val < 500 or f_val > int(policy["quote"]):
+                        raise ValueError("Private minimum fee must be between ₹500 and your listed price.")
+                    policy["floor"] = f_val
+                    policy["human_revised_floor"] = True
+                if int(policy["floor"]) > int(policy["quote"]):
+                    raise ValueError("Private minimum fee cannot exceed proposed price.")
+                if updates.get("days") is not None:
+                    d_val = int(updates["days"])
+                    if d_val < 1 or d_val > 365:
+                        raise ValueError("Delivery time must be between 1 and 365 days.")
+                    policy["days"] = d_val
+                if updates.get("units") is not None:
+                    policy["units"] = max(1, min(200, int(updates["units"])))
+                if updates.get("support") is not None:
+                    policy["support"] = max(0, min(365, int(updates["support"])))
+                if updates.get("payment_terms"):
+                    policy["payment_terms"] = str(updates["payment_terms"]).strip()[:120]
+                if parsed["changes"].get("strategy_preference"):
+                    policy["strategy_preference"] = parsed["changes"]["strategy_preference"]
+                if instruction_text.strip():
+                    policy["human_instruction"] = instruction_text.strip()[:240]
+
+            history.append({"at": time.time(), "role": role, "decision": "intervene_update"})
+            state["packages"] = _feasible_packages(brief, policy)
+            new_rev = int(row["instruction_revision"] if "instruction_revision" in row.keys() and row["instruction_revision"] else 1) + 1
+            db.execute(
+                "UPDATE trunego_sessions SET status='RESUMING', paused=0, paused_by=NULL, pending_approval_json=NULL, "
+                "instruction_revision=?, client_brief_json=?, freelancer_policy_json=?, human_history_json=?, state_json=?, updated=? "
+                "WHERE neg_id=?",
+                (new_rev, json.dumps(brief), json.dumps(policy), json.dumps(history), json.dumps(state), time.time(), neg_id),
+            )
+            db.commit()
+
+    _log_activity(neg_id, f"Owner updated instructions ({role})", f"Revision v{new_rev} · preferences updated safely")
+    if run_sync:
+        out_row = step_negotiation(neg_id, pace_s=pace_s)
+    else:
+        start_background(neg_id, pace_s=pace_s)
+        out_row = get_session_row(neg_id)
+    return out_row, {"instruction_revision": new_rev, "parsed": parsed}
+
+
 def cancel_session(neg_id: str, user_id: int) -> dict:
     row = get_session_row(neg_id)
     if not row or user_id not in (row["client_id"], row["freelancer_id"]):
@@ -1229,10 +1398,28 @@ def public_view(neg_id: str, viewer_user_id: Optional[int]) -> dict:
         "freelancer_name": state["freelancer_name"],
         "service_title": state["service_title"],
         "listed_price": state["listed_price"],
+        "instruction_revision": int(row.get("instruction_revision") or 1),
         "your_private_bounds": (
-            {"max_budget": brief["max_budget"], "min_units": brief["min_units"], "max_days": brief["max_days"]}
+            {
+                "max_budget": brief["max_budget"],
+                "min_units": brief["min_units"],
+                "target_units": brief.get("target_units", 10),
+                "max_days": brief["max_days"],
+                "revisions": brief.get("revisions", 2),
+                "support_days": brief.get("support_days", 7),
+                "priority": brief.get("priority", "scope"),
+                "human_instruction": brief.get("human_instruction", ""),
+            }
             if viewer_role == "client"
-            else {"floor": policy["floor"], "quote": policy["quote"], "min_days": policy["days"]}
+            else {
+                "floor": policy["floor"],
+                "quote": policy["quote"],
+                "min_days": policy["days"],
+                "units": policy.get("units", 10),
+                "support": policy.get("support", 14),
+                "payment_terms": policy.get("payment_terms", "50% upfront, 50% on delivery"),
+                "human_instruction": policy.get("human_instruction", ""),
+            }
         ),
         "pending_approval": visible_pending,
         "turns": turns,
@@ -1295,6 +1482,7 @@ def run_one_to_many(client_id: int, client_brief: dict, provider: str = "mock",
             rec_score = (
                 0.55 * s_score + 0.25 * p_score + 0.20 * d_score if prio == "scope" else
                 0.55 * d_score + 0.25 * s_score + 0.20 * p_score if prio == "speed" else
+                0.34 * p_score + 0.33 * s_score + 0.33 * d_score if prio == "balanced" else
                 0.55 * p_score + 0.25 * s_score + 0.20 * d_score
             )
         else:

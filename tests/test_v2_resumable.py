@@ -742,3 +742,63 @@ def test_redesigned_simulator_tokens_accordions_and_role_copy():
         assert phrase in js
 
 
+def test_match_preview_read_only_and_realtime_input_ux():
+    from pathlib import Path
+    from app import store
+
+    fl1 = _user("freelancer", "Preview Fl 1")
+    fl2 = _user("freelancer", "Preview Fl 2")
+    cl = _user("client", "Preview Cl")
+
+    # Publish two web-dev services: one priced ABOVE client's ₹21,000 budget (must NOT be excluded!)
+    _publish(fl1, "E-Commerce Website Standard", 25000, days=10, floor=18500)
+    _publish(fl2, "React & FastAPI Web Portal", 28000, days=12, floor=20000)
+
+    # 1. Freelancer cannot call client match-preview
+    assert fl1.post("/api/v2/match-preview", json={"text": "website under 21000"}).status_code == 403
+
+    with store._lock:
+        before_sessions = store._db().execute("SELECT COUNT(*) FROM trunego_sessions").fetchone()[0]
+
+    # 2. Missing budget -> ready=False, missing_fields=['budget'], still identifies matching services
+    missing_b = cl.post("/api/v2/match-preview", json={"text": "I need an e-commerce website delivered in 14 days"}).json()
+    assert missing_b["ready"] is False
+    assert "budget" in missing_b["missing_fields"]
+    assert missing_b["matches_count"] >= 2
+
+    # 3. Valid prompt -> ready=True, includes higher-priced listings, zero floor leaked
+    ok_prev = cl.post("/api/v2/match-preview", json={
+        "text": "I need an e-commerce website within ₹21,000, delivered in 14 days with payment integration."
+    }).json()
+    assert ok_prev["ready"] is True
+    assert ok_prev["missing_fields"] == []
+    assert ok_prev["matches_count"] >= 2
+    assert any(c["listed_price"] > 21000 for c in ok_prev["candidates"])
+    assert "18500" not in json.dumps(ok_prev) and "20000" not in json.dumps(ok_prev)
+
+    # 4. Zero matches when domain/deadline cannot match
+    zero_prev = cl.post("/api/v2/match-preview", json={
+        "text": "I need underwater welding repairs within ₹5,000 delivered in 1 day"
+    }).json()
+    assert zero_prev["matches_count"] == 0
+
+    # Read-only guarantee: zero trunego_sessions created
+    with store._lock:
+        after_sessions = store._db().execute("SELECT COUNT(*) FROM trunego_sessions").fetchone()[0]
+    assert after_sessions == before_sessions
+
+    # 5. Frontend UX assertions
+    js = (Path(__file__).resolve().parent.parent / "app" / "static" / "marketplace.js").read_text(encoding="utf-8")
+    assert "Review or edit your prompt before clicking Negotiate for Me." not in js
+    assert "AbortController" in js
+    assert "scheduleMatchPreview(700)" in js
+    assert "Starting negotiation..." in js
+    for msg in (
+        "Understanding your requirements...",
+        "Analyzing your project...",
+        "Checking available freelancers...",
+        "Matching your budget and timeline...",
+    ):
+        assert msg in js
+
+

@@ -123,39 +123,60 @@ def _agreement_hash(content: dict) -> str:
 
 
 def _build_agreement_content(proj: dict, service: Optional[dict], version: int,
-                             overrides: Optional[dict] = None) -> dict:
+                             overrides: Optional[dict] = None,
+                             base_content: Optional[dict] = None) -> dict:
     terms = dict(proj.get("agreed_terms") or {})
-    if overrides:
-        terms.update({k: str(v) for k, v in overrides.items() if v is not None and str(v).strip()})
-    price = float(proj.get("agreed_price") or (service["base_price"] if service else 0))
+    ov = overrides or {}
+    base = base_content or {}
+    price = float(ov.get("final_amount_inr") or base.get("final_amount_inr") or proj.get("agreed_price") or (service["base_price"] if service else 0))
     now_iso = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
-    scope = terms.get("Scope") or (service["description"] if service else proj["description"])
-    deadline = terms.get("Delivery deadline") or (f"{service['delivery_days']} days from project confirmation" if service else "As agreed")
-    revisions = terms.get("Revisions") or (f"{service['revisions']} revision rounds" if service else "2 revision rounds")
-    pay_terms = terms.get("Payment terms") or "100% upon mutual agreement signing (Sandbox Test Payment)"
-    support = terms.get("Support period") or (f"{service['support_days']} days post-delivery support" if service else "7 days")
+    today_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def _pick(ov_key: str, term_key: Optional[str], default_val: str) -> str:
+        if ov.get(ov_key) is not None and str(ov.get(ov_key)).strip():
+            return str(ov[ov_key]).strip()
+        if term_key and ov.get(term_key) is not None and str(ov.get(term_key)).strip():
+            return str(ov[term_key]).strip()
+        if base.get(ov_key) is not None and str(base.get(ov_key)).strip():
+            return str(base[ov_key]).strip()
+        if term_key and terms.get(term_key) is not None and str(terms.get(term_key)).strip():
+            return str(terms[term_key]).strip()
+        return default_val
+
+    default_scope = service["description"] if service else proj["description"]
+    default_deliv = ", ".join(service.get("deliverables") or []) if service and service.get("deliverables") else default_scope
+    default_deadline = f"{service['delivery_days']} days from project confirmation" if service else "As agreed"
+    default_revs = f"{service['revisions']} revision rounds" if service else "2 revision rounds"
+    default_sup = f"{service['support_days']} days post-delivery support" if service else "7 days"
+
+    base_resp = base.get("responsibilities") or {}
+    c_resp = str(ov.get("client_responsibilities") or base_resp.get("client") or "Provide timely requirements, feedback, and complete sandbox payment after mutual signing.").strip()
+    f_resp = str(ov.get("freelancer_responsibilities") or base_resp.get("freelancer") or "Deliver the agreed scope within the deadline and include the agreed revisions and support.").strip()
+
     return {
         "agreement_uid": f"TW-AGR-{proj['id']}-V{version}-{secrets.token_hex(3).upper()}",
         "version": version,
         "room_code": proj["room_code"],
         "client": {"id": proj["client_id"], "name": proj["client_name"]},
         "freelancer": {"id": proj["freelancer_id"], "name": proj["freelancer_name"]},
-        "project_title": proj["title"],
-        "project_description": proj["description"] or (service["description"] if service else ""),
+        "project_title": _pick("project_title", None, proj["title"]),
+        "project_description": _pick("project_description", None, proj["description"] or (service["description"] if service else "")),
         "final_amount_inr": price,
-        "scope_and_deliverables": scope,
-        "delivery_deadline": deadline,
-        "revisions": revisions,
-        "payment_terms": pay_terms,
-        "support_period": support,
-        "responsibilities": {
-            "client": "Provide timely requirements, feedback, and complete sandbox payment after mutual signing.",
-            "freelancer": "Deliver the agreed scope within the deadline and include the agreed revisions and support.",
-        },
-        "cancellation_terms": (
-            "Either party may request cancellation before final delivery if deliverables or requirements are not met; "
-            "any mutually agreed partial milestone terms apply."
+        "scope_of_work": _pick("scope_of_work", "Scope", default_scope),
+        "scope_and_deliverables": _pick("deliverables", "Scope", default_deliv),
+        "deliverables": _pick("deliverables", "Scope", default_deliv),
+        "start_date": _pick("start_date", None, today_date),
+        "delivery_deadline": _pick("delivery_deadline", "Delivery deadline", default_deadline),
+        "revisions": _pick("revisions", "Revisions", default_revs),
+        "support_period": _pick("support_period", "Support period", default_sup),
+        "payment_terms": _pick("payment_terms", "Payment terms", "100% upon mutual agreement signing (Sandbox Test Payment)"),
+        "payment_milestones": _pick("payment_milestones", None, "100% upon verified completion / sandbox checkout"),
+        "responsibilities": {"client": c_resp, "freelancer": f_resp},
+        "cancellation_terms": _pick(
+            "cancellation_terms", None,
+            "Either party may request cancellation before final delivery if deliverables or requirements are not met; any mutually agreed partial milestone terms apply.",
         ),
+        "additional_conditions": _pick("additional_conditions", None, "None"),
         "generated_at": now_iso,
         "disclaimer": (
             "In-app electronic agreement and consent demonstration for TruWork / TruNego. "
@@ -400,7 +421,31 @@ def get_project_agreement(project_id: int, request: Request):
     agr = ms.get_latest_agreement(project_id)
     if not agr:
         raise HTTPException(404, "Agreement has not been generated yet.")
-    return {"agreement": agr, "project_status": proj["status"], "your_role": role}
+    last_accepted = ms.get_last_accepted_agreement(project_id)
+    return {
+        "agreement": agr,
+        "last_accepted_agreement": last_accepted,
+        "project_status": proj["status"],
+        "your_role": role,
+    }
+
+
+@router.get("/projects/{project_id}/agreement/history")
+def get_project_agreement_history(project_id: int, request: Request):
+    user = _need_user(request)
+    _project_for_participant(project_id, user["id"])
+    versions = ms.list_agreement_versions(project_id)
+    return {"versions": versions}
+
+
+@router.get("/projects/{project_id}/agreement/versions/{version}")
+def get_project_agreement_version(project_id: int, version: int, request: Request):
+    user = _need_user(request)
+    _project_for_participant(project_id, user["id"])
+    agr = ms.get_agreement_by_version(project_id, version)
+    if not agr:
+        raise HTTPException(404, "Agreement version not found.")
+    return {"agreement": agr}
 
 
 class SignAgreementIn(BaseModel):
@@ -418,6 +463,8 @@ def sign_project_agreement(project_id: int, body: SignAgreementIn, request: Requ
     agr = ms.get_latest_agreement(project_id)
     if not agr or agr["status"] in ("superseded", "rejected"):
         raise HTTPException(409, "No active agreement available to sign.")
+    if agr["status"] == "pending_approval" or not (agr.get("client_approved", True) and agr.get("freelancer_approved", True)):
+        raise HTTPException(409, "Both participants must approve the latest agreement revision before signing.")
     if body.version is not None and body.version != agr["version"]:
         raise HTTPException(409, "Agreement version changed. Review the latest version before signing.")
     if _agreement_hash(agr["content"]) != agr["content_hash"]:
@@ -429,6 +476,7 @@ def sign_project_agreement(project_id: int, body: SignAgreementIn, request: Requ
     if len(typed_name) < 2:
         raise HTTPException(422, "Enter your full name to sign.")
     updated_agr = ms.add_agreement_signature(agr["id"], user["id"], role, typed_name, agr["version"], agr["content_hash"])
+    other_id = proj["freelancer_id"] if role == "client" else proj["client_id"]
     if updated_agr["status"] == "signed":
         proj = ms.update_project(project_id, status="agreement_signed")
         with store._lock:
@@ -436,16 +484,85 @@ def sign_project_agreement(project_id: int, body: SignAgreementIn, request: Requ
             if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trunego_sessions'").fetchone():
                 db.execute("UPDATE trunego_sessions SET status='SIGNED' WHERE project_id=?", (project_id,))
                 db.commit()
+        ms.add_notification(
+            user_id=other_id,
+            kind="agreement_signed",
+            title=f"{proj['title']}: Both signatures completed",
+            body=f"{user['name']} signed Agreement v{agr['version']}. Agreement is now finalized for sandbox payment.",
+            target_type="project",
+            target_id=str(project_id),
+        )
+    else:
+        ms.add_notification(
+            user_id=other_id,
+            kind="agreement_signed",
+            title=f"{user['name']} signed Agreement v{agr['version']}",
+            body=f"Review and add your signature to finalize {proj['title']}.",
+            target_type="project",
+            target_id=str(project_id),
+        )
     return {"ok": True, "agreement": updated_agr, "project": _public_project(proj, role)}
 
 
 class ReviseAgreementIn(BaseModel):
+    base_version: Optional[int] = None
     terms: dict[str, str] = Field(default_factory=dict)
+    project_title: Optional[str] = Field(default=None, max_length=160)
+    project_description: Optional[str] = Field(default=None, max_length=1500)
+    scope_of_work: Optional[str] = Field(default=None, max_length=1500)
+    deliverables: Optional[str] = Field(default=None, max_length=1500)
+    final_amount_inr: Optional[float] = Field(default=None, ge=500, le=10_000_000)
+    start_date: Optional[str] = Field(default=None, max_length=40)
+    delivery_deadline: Optional[str] = Field(default=None, max_length=120)
+    revisions: Optional[str] = Field(default=None, max_length=120)
+    support_period: Optional[str] = Field(default=None, max_length=120)
+    payment_terms: Optional[str] = Field(default=None, max_length=240)
+    payment_milestones: Optional[str] = Field(default=None, max_length=300)
+    client_responsibilities: Optional[str] = Field(default=None, max_length=500)
+    freelancer_responsibilities: Optional[str] = Field(default=None, max_length=500)
+    cancellation_terms: Optional[str] = Field(default=None, max_length=500)
+    additional_conditions: Optional[str] = Field(default=None, max_length=500)
+
+
+_DIFF_LABELS = [
+    ("project_title", "Project Title"),
+    ("project_description", "Project Description"),
+    ("scope_of_work", "Scope of Work"),
+    ("deliverables", "Deliverables"),
+    ("final_amount_inr", "Final Agreed Amount (INR)"),
+    ("start_date", "Start Date"),
+    ("delivery_deadline", "Delivery Deadline"),
+    ("revisions", "Revisions"),
+    ("support_period", "Support Period"),
+    ("payment_terms", "Payment Terms"),
+    ("payment_milestones", "Payment Milestones"),
+    ("cancellation_terms", "Cancellation Terms"),
+    ("additional_conditions", "Additional Conditions"),
+]
+
+
+def _compute_agreement_diff(prev_content: dict, new_content: dict) -> list[dict]:
+    diffs = []
+    for key, label in _DIFF_LABELS:
+        old_v = prev_content.get(key, "")
+        new_v = new_content.get(key, "")
+        if key == "final_amount_inr":
+            if float(old_v or 0) != float(new_v or 0):
+                diffs.append({"field": key, "label": label, "previous": f"₹{float(old_v or 0):,.0f}", "proposed": f"₹{float(new_v or 0):,.0f}"})
+        elif str(old_v).strip() != str(new_v).strip():
+            diffs.append({"field": key, "label": label, "previous": str(old_v), "proposed": str(new_v)})
+    prev_r = prev_content.get("responsibilities") or {}
+    new_r = new_content.get("responsibilities") or {}
+    if str(prev_r.get("client", "")).strip() != str(new_r.get("client", "")).strip():
+        diffs.append({"field": "client_responsibilities", "label": "Client Responsibilities", "previous": str(prev_r.get("client", "")), "proposed": str(new_r.get("client", ""))})
+    if str(prev_r.get("freelancer", "")).strip() != str(new_r.get("freelancer", "")).strip():
+        diffs.append({"field": "freelancer_responsibilities", "label": "Freelancer Responsibilities", "previous": str(prev_r.get("freelancer", "")), "proposed": str(new_r.get("freelancer", ""))})
+    return diffs
 
 
 @router.post("/projects/{project_id}/agreement/revise")
 def revise_project_agreement(project_id: int, body: ReviseAgreementIn, request: Request):
-    """Any change to agreed terms creates a new agreement version requiring fresh signatures from both."""
+    """Propose an immutable new agreement version requiring mutual approval and fresh signatures."""
     user = _need_user(request)
     proj, role = _project_for_participant(project_id, user["id"])
     if proj["status"] in ("payment_verified", "project_confirmed"):
@@ -453,13 +570,141 @@ def revise_project_agreement(project_id: int, body: ReviseAgreementIn, request: 
     agr = ms.get_latest_agreement(project_id)
     if not agr:
         raise HTTPException(404, "No agreement exists to revise.")
+    if body.base_version is not None and body.base_version != agr["version"]:
+        raise HTTPException(409, "The agreement has changed. Review the latest version before submitting your changes.")
+
+    base_source = ms.get_last_accepted_agreement(project_id) if agr["status"] == "rejected" else agr
+    if not base_source:
+        base_source = agr
+
+    overrides = dict(body.terms or {})
+    for fld in (
+        "project_title", "project_description", "scope_of_work", "deliverables",
+        "final_amount_inr", "start_date", "delivery_deadline", "revisions",
+        "support_period", "payment_terms", "payment_milestones",
+        "client_responsibilities", "freelancer_responsibilities",
+        "cancellation_terms", "additional_conditions",
+    ):
+        val = getattr(body, fld, None)
+        if val is not None:
+            overrides[fld] = val
+
     new_version = agr["version"] + 1
-    merged_terms = {**(proj.get("agreed_terms") or {}), **body.terms}
-    proj = ms.update_project(project_id, agreed_terms=merged_terms, status="agreement_generated")
     svc = ms.get_service(proj["service_id"])
-    content = _build_agreement_content(proj, svc, version=new_version, overrides=body.terms)
-    new_agr = ms.create_agreement(proj["id"], content["agreement_uid"], new_version, content, _agreement_hash(content))
+    content = _build_agreement_content(
+        proj, svc, version=new_version, overrides=overrides, base_content=base_source["content"]
+    )
+    diffs = _compute_agreement_diff(base_source["content"], content)
+    if not diffs:
+        raise HTTPException(422, "No changes detected compared to the current agreement version.")
+
+    try:
+        new_agr = ms.create_agreement(
+            proj["id"],
+            content["agreement_uid"],
+            new_version,
+            content,
+            _agreement_hash(content),
+            status="pending_approval",
+            proposed_by_id=user["id"],
+            proposed_by_role=role,
+            proposed_by_name=user["name"],
+            previous_version=base_source["version"],
+            client_approved=1 if role == "client" else 0,
+            freelancer_approved=1 if role == "freelancer" else 0,
+            diff_fields=diffs,
+            expected_latest_version=agr["version"],
+        )
+    except ValueError as e:
+        if "STALE_VERSION" in str(e):
+            raise HTTPException(409, "The agreement has changed. Review the latest version before submitting your changes.")
+        raise
+
+    # Do NOT overwrite proj['agreed_price'] until mutually approved!
+    proj = ms.update_project(project_id, status="agreement_generated")
+    other_id = proj["freelancer_id"] if role == "client" else proj["client_id"]
+    ms.add_notification(
+        user_id=other_id,
+        kind="agreement_revision",
+        title=f"{user['name']} proposed changes to your agreement (v{new_version})",
+        body=f"Changed: {', '.join(d['label'] for d in diffs[:4])}. Review and approve or suggest counter-terms.",
+        target_type="project",
+        target_id=str(project_id),
+    )
     return {"ok": True, "agreement": new_agr, "project": _public_project(proj, role)}
+
+
+class AgreementVersionActionIn(BaseModel):
+    version: Optional[int] = None
+    reason: Optional[str] = Field(default="", max_length=300)
+
+
+@router.post("/projects/{project_id}/agreement/approve")
+def approve_project_agreement_version(project_id: int, body: AgreementVersionActionIn, request: Request):
+    user = _need_user(request)
+    proj, role = _project_for_participant(project_id, user["id"])
+    if proj["status"] in ("payment_verified", "project_confirmed"):
+        raise HTTPException(409, "Payment is already confirmed.")
+    agr = ms.get_latest_agreement(project_id)
+    if not agr or agr["status"] in ("superseded", "rejected"):
+        raise HTTPException(409, "No active agreement revision to approve.")
+    if body.version is not None and body.version != agr["version"]:
+        raise HTTPException(409, "The agreement has changed. Review the latest version before approving.")
+
+    updated = ms.approve_agreement_version(agr["id"], role)
+    other_id = proj["freelancer_id"] if role == "client" else proj["client_id"]
+    if updated["client_approved"] and updated["freelancer_approved"]:
+        c = updated["content"]
+        synced_terms = {
+            "Scope": c.get("deliverables") or c.get("scope_of_work") or "",
+            "Delivery deadline": c.get("delivery_deadline") or "",
+            "Revisions": c.get("revisions") or "",
+            "Payment terms": c.get("payment_terms") or "",
+            "Support period": c.get("support_period") or "",
+        }
+        proj = ms.update_project(
+            project_id,
+            agreed_price=float(c.get("final_amount_inr") or proj.get("agreed_price") or 0),
+            agreed_terms=synced_terms,
+            status="agreement_generated",
+        )
+        ms.add_notification(
+            user_id=other_id,
+            kind="agreement_approved",
+            title=f"Agreement v{updated['version']} mutually approved",
+            body=f"{user['name']} approved v{updated['version']}. Both parties can now sign.",
+            target_type="project",
+            target_id=str(project_id),
+        )
+    return {"ok": True, "agreement": updated, "project": _public_project(proj, role)}
+
+
+@router.post("/projects/{project_id}/agreement/reject")
+def reject_project_agreement_version(project_id: int, body: AgreementVersionActionIn, request: Request):
+    user = _need_user(request)
+    proj, role = _project_for_participant(project_id, user["id"])
+    agr = ms.get_latest_agreement(project_id)
+    if not agr or agr["status"] != "pending_approval":
+        raise HTTPException(409, "Only a pending proposed revision can be rejected.")
+    if body.version is not None and body.version != agr["version"]:
+        raise HTTPException(409, "The agreement has changed. Review the latest version first.")
+    rejected = ms.reject_agreement_version(agr["id"], body.reason or "Proposed revision declined")
+    last_accepted = ms.get_last_accepted_agreement(project_id)
+    other_id = proj["freelancer_id"] if role == "client" else proj["client_id"]
+    ms.add_notification(
+        user_id=other_id,
+        kind="agreement_rejected",
+        title=f"{user['name']} declined Agreement v{agr['version']} changes",
+        body=f"Reason: {rejected['rejection_reason']}. Last accepted terms remain preserved.",
+        target_type="project",
+        target_id=str(project_id),
+    )
+    return {
+        "ok": True,
+        "rejected_agreement": rejected,
+        "last_accepted_agreement": last_accepted,
+        "project": _public_project(proj, role),
+    }
 
 
 @router.get("/projects/{project_id}/agreement.pdf")
@@ -472,8 +717,15 @@ def download_project_agreement_pdf(project_id: int, request: Request):
     c = agr["content"]
     sigs = {s["role"]: {"name": s["typed_name"], "at": s["signed_at"], "hash": s["content_hash"]}
             for s in agr["signatures"]}
+    is_final_signed = agr["status"] == "signed"
+    doc_state_label = (
+        "FINALIZED & SIGNED ELECTRONIC AGREEMENT"
+        if is_final_signed
+        else ("PENDING MUTUAL APPROVAL (DRAFT)" if agr["status"] == "pending_approval" else f"APPROVED DRAFT v{c['version']} (AWAITING SIGNATURES)")
+    )
+    resp_obj = c.get("responsibilities") or {}
     pdf_doc = {
-        "title": f"TruWork Electronic Agreement ({c['agreement_uid']})",
+        "title": f"TruWork Electronic Agreement ({c['agreement_uid']}) — v{c['version']} [{ 'SIGNED' if is_final_signed else 'DRAFT' }]",
         "code": c["room_code"] or f"P-{proj['id']}",
         "date": c["generated_at"],
         "parties": {"buyer": f"Client ({c['client']['name']})", "seller": f"Freelancer ({c['freelancer']['name']})"},
@@ -481,29 +733,39 @@ def download_project_agreement_pdf(project_id: int, request: Request):
         "price_label": "Agreed Project Fee",
         "price": c["final_amount_inr"],
         "terms": {
-            "Scope & Deliverables": c["scope_and_deliverables"],
+            "Document Status": doc_state_label,
+            "Scope of Work": c.get("scope_of_work") or c["scope_and_deliverables"],
+            "Deliverables": c.get("deliverables") or c["scope_and_deliverables"],
+            "Start Date": c.get("start_date") or "Upon signing",
             "Delivery Deadline": c["delivery_deadline"],
             "Revisions": c["revisions"],
-            "Payment Terms": c["payment_terms"],
             "Support Period": c["support_period"],
+            "Payment Terms": c["payment_terms"],
+            "Payment Milestones": c.get("payment_milestones") or c["payment_terms"],
+            "Additional Conditions": c.get("additional_conditions") or "None",
             "Cancellation Terms": c["cancellation_terms"],
         },
         "clauses": [
+            f"Document Status: {doc_state_label}.",
             f"Agreement ID: {c['agreement_uid']} (Version {c['version']}).",
             f"Project: {c['project_title']} - {c['project_description']}",
             f"Final Agreed Amount: INR {c['final_amount_inr']:,.0f}.",
-            f"Scope & Deliverables: {c['scope_and_deliverables']}",
-            f"Delivery Deadline: {c['delivery_deadline']}. Revisions: {c['revisions']}. Support: {c['support_period']}.",
-            f"Payment Terms: {c['payment_terms']}.",
-            f"Client Responsibility: {c['responsibilities']['client']}",
-            f"Freelancer Responsibility: {c['responsibilities']['freelancer']}",
+            f"Scope of Work: {c.get('scope_of_work') or c['scope_and_deliverables']}",
+            f"Deliverables: {c.get('deliverables') or c['scope_and_deliverables']}",
+            f"Start Date: {c.get('start_date') or 'Upon signing'}. Delivery Deadline: {c['delivery_deadline']}.",
+            f"Revisions: {c['revisions']}. Support Period: {c['support_period']}.",
+            f"Payment Terms: {c['payment_terms']}. Milestones: {c.get('payment_milestones') or 'On completion'}.",
+            f"Client Responsibility: {resp_obj.get('client', '')}",
+            f"Freelancer Responsibility: {resp_obj.get('freelancer', '')}",
             f"Cancellation Terms: {c['cancellation_terms']}",
+            f"Additional Conditions: {c.get('additional_conditions') or 'None'}",
+            f"Mutual Approval: Client={'Approved' if agr.get('client_approved', True) else 'Pending'}, Freelancer={'Approved' if agr.get('freelancer_approved', True) else 'Pending'}.",
             c["disclaimer"],
         ],
-        "summary": f"Electronic project agreement between {c['client']['name']} and {c['freelancer']['name']} for {c['project_title']}.",
+        "summary": f"{doc_state_label}: Agreement v{c['version']} between {c['client']['name']} and {c['freelancer']['name']} for {c['project_title']}.",
         "summary_by_ai": False,
         "signatures": {"buyer": sigs.get("client"), "seller": sigs.get("freelancer")} if sigs else {},
-        "status": "signed" if agr["status"] == "signed" else "awaiting",
+        "status": "signed" if is_final_signed else "awaiting",
         "hash": agr["content_hash"],
     }
     if "buyer" in pdf_doc["signatures"] and pdf_doc["signatures"]["buyer"] is None:
@@ -581,6 +843,12 @@ def _finalize_verified_payment(pay: dict, payment_id: str) -> dict:
     if pay["status"] == "paid":
         return pay
     proj = ms.get_project(pay["project_id"])
+    latest_agr = ms.get_latest_agreement(pay["project_id"])
+    if not latest_agr or latest_agr["id"] != pay["agreement_id"] or latest_agr["status"] != "signed":
+        raise HTTPException(
+            409,
+            "Agreement version changed or is not signed by both parties; create a new payment order for the latest signed agreement.",
+        )
     with store._lock:
         db = store._db()
         if proj:

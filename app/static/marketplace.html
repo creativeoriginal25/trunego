@@ -21,6 +21,10 @@
       <button type="button" data-view="clientDash" class="hidden" id="navClient">My Negotiations</button>
       <button type="button" data-view="freelancerDash" class="hidden" id="navFreelancer">My Services</button>
       <button type="button" data-view="freelancerInbox" class="hidden" id="navIncomingNegs">Incoming Negotiations</button>
+      <button type="button" id="navMessagesBtn" class="icon-btn hidden" aria-label="Messages" title="Direct Messages">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span class="notif-dot hidden" id="msgUnreadBadge">0</span>
+      </button>
       <button type="button" data-view="notifications" id="navNotifs" class="icon-btn hidden" aria-label="Notifications" title="Notifications">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         <span class="notif-dot" id="notifCount">0</span>
@@ -88,6 +92,11 @@
           <p class="hero-sub">Find freelancers, negotiate project terms and reach a fair agreement with one request.</p>
         </div>
 
+        <div class="input-mode-tabs" role="group" aria-label="Requirement input method">
+          <button type="button" class="pill active" id="clientModeAiBtn">Describe with AI</button>
+          <button type="button" class="pill" id="clientModeManualBtn">Enter Manually</button>
+        </div>
+
         <div class="ai-composer" id="aiComposer">
           <textarea id="homeNlInput" rows="2" aria-label="Describe your freelance project and budget" placeholder='I need an e-commerce website within ₹21,000, delivered in 14 days with payment integration.'></textarea>
           <div class="composer-bar">
@@ -115,11 +124,64 @@
           <span>Your private budget stays confidential.</span>
         </p>
 
-        <div id="liveChipsBar" class="chips-grid hidden" aria-live="polite">
-          <label class="extract-chip"><span>Project</span><input id="chipProject" maxlength="120" placeholder="Project scope"></label>
-          <label class="extract-chip"><span>Budget (₹)</span><input id="chipBudget" type="number" min="500" placeholder="21000"></label>
-          <label class="extract-chip"><span>Deadline (days)</span><input id="chipDeadline" type="number" min="1" max="365" placeholder="14"></label>
-          <label class="extract-chip"><span>Must-haves &amp; flexibility</span><input id="chipFlex" maxlength="180" placeholder="Payment integration required"></label>
+        <div id="liveChipsBar" class="review-req-card hidden" aria-live="polite">
+          <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+            <strong style="font-size:14px;">Review your requirements</strong>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="sim-link-subtle" id="clientReExtractBtn">Re-extract from text</button>
+              <button type="button" class="sim-link-subtle" id="clientResetFormBtn">Reset</button>
+            </div>
+          </div>
+          <div class="chips-grid">
+            <label class="extract-chip"><span>Project / Required Service</span><input id="chipProject" maxlength="160" placeholder="e.g. 10-page e-commerce website"></label>
+            <label class="extract-chip"><span>Maximum Budget (₹)</span><input id="chipBudget" type="number" min="500" placeholder="22000"></label>
+            <label class="extract-chip"><span>Delivery Deadline (days)</span><input id="chipDeadline" type="number" min="1" max="365" placeholder="14"></label>
+            <label class="extract-chip"><span>Mandatory Requirements</span><input id="chipFlex" maxlength="200" placeholder="Payment integration required"></label>
+          </div>
+          <details id="clientAdvBox" class="adv-box" style="margin-top:10px; text-align:left;">
+            <summary>Advanced fields &amp; priorities (scope, revisions, support, trade-offs)</summary>
+            <div class="two-col" style="margin-top:10px;">
+              <div><label for="chipTargetUnits">Target Pages / Workload</label><input id="chipTargetUnits" type="number" min="1" max="200" value="10"></div>
+              <div><label for="chipMinUnits">Min Acceptable Pages</label><input id="chipMinUnits" type="number" min="1" max="200" value="7"></div>
+            </div>
+            <div class="two-col">
+              <div><label for="chipRevisions">Minimum Revisions</label><input id="chipRevisions" type="number" min="0" max="30" value="2"></div>
+              <div><label for="chipSupport">Support Period (days)</label><input id="chipSupport" type="number" min="0" max="365" value="7"></div>
+            </div>
+            <div class="two-col">
+              <div><label for="chipOptional">Optional Deliverables (comma-separated)</label><input id="chipOptional" maxlength="240" placeholder="e.g. SEO setup, Blog section"></div>
+              <div><label for="chipPayPref">Payment Preference</label><input id="chipPayPref" maxlength="120" value="50% upfront, 50% on delivery"></div>
+            </div>
+            <div class="two-col">
+              <div><label for="chipPriority">Negotiation Priority</label>
+                <select id="chipPriority">
+                  <option value="balanced">Balanced outcome</option>
+                  <option value="price">Lowest price</option>
+                  <option value="speed">Faster delivery</option>
+                  <option value="scope">Maximum scope</option>
+                </select>
+              </div>
+              <div><label for="prioPrice">Budget Strictness</label>
+                <select id="prioPrice"><option value="must" selected>Must-have</option><option value="important">Important</option><option value="flexible">Flexible</option></select>
+              </div>
+            </div>
+            <div class="two-col">
+              <div><label for="prioDelivery">Delivery Importance</label>
+                <select id="prioDelivery"><option value="must">Must-have</option><option value="important" selected>Important</option><option value="flexible">Flexible</option></select>
+              </div>
+              <div><label for="prioScope">Scope Importance</label>
+                <select id="prioScope"><option value="must">Must-have</option><option value="important" selected>Important</option><option value="flexible">Flexible</option></select>
+              </div>
+            </div>
+            <div class="two-col">
+              <div><label for="prioRevisions">Revisions Importance</label>
+                <select id="prioRevisions"><option value="must">Must-have</option><option value="important">Important</option><option value="flexible" selected>Flexible</option></select>
+              </div>
+              <div><label for="prioSupport">Support Importance</label>
+                <select id="prioSupport"><option value="must">Must-have</option><option value="important">Important</option><option value="flexible" selected>Flexible</option></select>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div id="homeClarify" class="clarify-inline hidden"></div>
@@ -198,6 +260,7 @@
             </div>
             <div class="sim-header-actions">
               <button type="button" class="sim-btn-ghost" id="simPauseBtn">Pause</button>
+              <button type="button" class="sim-btn-ghost" id="simInterveneBtn">Intervene</button>
               <button type="button" class="sim-btn-ghost hidden" id="simResumeBtn">Resume Negotiation</button>
               <button type="button" class="sim-btn-ghost" id="simStopBtn">Stop</button>
               <button type="button" class="sim-link-subtle" id="simDetailsJumpBtn">See negotiation details</button>
@@ -205,6 +268,7 @@
           </div>
 
           <div id="simInlineStatus" class="sim-inline-status hidden" role="status" aria-live="polite"></div>
+          <div id="simInterveneBox" class="sim-card hidden" style="border-color: rgba(251, 191, 36, 0.45);"></div>
 
           <!-- UNIFIED OFFER COMPARISON -->
           <div class="sim-card sim-compare-card" id="simCompareCard">
@@ -244,6 +308,7 @@
               <span class="sim-typing-dots hidden" id="simTypingDots" aria-hidden="true"><span></span><span></span><span></span></span>
               <span id="simLiveActivityText">Your agent is reviewing the requirements…</span>
             </div>
+            <div id="simLiveHowWrap" class="sim-live-how hidden"></div>
             <div class="sim-chat-stream" id="simChatStream"></div>
             <div class="sim-chat-toggle hidden" id="simChatToggleWrap">
               <button type="button" class="sim-link-subtle" id="simExpandChatBtn">View full conversation</button>
@@ -504,6 +569,10 @@
           </div>
 
           <form id="serviceForm">
+            <div class="input-mode-tabs" role="group" aria-label="Service setup method">
+              <button type="button" class="pill active" id="flModeAiBtn">Describe with AI</button>
+              <button type="button" class="pill" id="flModeManualBtn">Enter Manually</button>
+            </div>
             <div class="ai-composer" id="flAiComposer">
               <textarea id="flNlInput" rows="2" aria-label="Describe your service, listed price, minimum fee, and delivery days" placeholder='I build e-commerce websites for ₹25,000. My minimum acceptable fee is ₹19,000, and I deliver within 10 days.'></textarea>
               <div class="composer-bar">
@@ -530,17 +599,21 @@
             </p>
 
             <div class="chips-grid" id="flExtractChips" style="text-align:left;">
-              <label class="extract-chip"><span>Service &amp; Deliverables</span><input id="sTitle" maxlength="120" placeholder="e.g. E-commerce Websites"></label>
+              <label class="extract-chip"><span>Service Title</span><input id="sTitle" maxlength="120" placeholder="e.g. Full-Stack E-Commerce Website"></label>
               <label class="extract-chip"><span>Listed Price (₹)</span><input id="sPrice" type="number" min="500" placeholder="25000"></label>
               <label class="extract-chip"><span>Private Min Fee (₹)</span><input id="sFloor" type="number" min="500" placeholder="19000"></label>
-              <label class="extract-chip"><span>Delivery (days)</span><input id="sDays" type="number" min="1" max="365" placeholder="10"></label>
+              <label class="extract-chip"><span>Delivery Time (days)</span><input id="sDays" type="number" min="1" max="365" placeholder="10"></label>
             </div>
-            <label for="sDesc" class="hidden">Public Description</label>
-            <input id="sDesc" type="hidden">
+            <label for="sDesc" style="display:block; text-align:left; margin-top:10px;">Public Service Description (never include private min fee)</label>
+            <input id="sDesc" maxlength="1200" placeholder="Responsive implementation, APIs, testing, and post-delivery support.">
             <input id="sEditingServiceId" type="hidden">
 
             <details class="adv-box" id="flAdvBox" style="margin-top:14px; text-align:left;">
-              <summary>What service do you offer? · Account Settings &amp; Advanced Agent Preferences</summary>
+              <summary>What service do you offer? · Advanced Agent &amp; Deliverables Preferences</summary>
+              <div class="two-col" style="margin-top:10px;">
+                <div><label for="sDeliverables">Included Deliverables (comma-separated)</label><input id="sDeliverables" maxlength="300" placeholder="e.g. Responsive UI, Payment Gateway, Admin Panel"></div>
+                <div><label for="sOptDeliverables">Optional Deliverables (comma-separated)</label><input id="sOptDeliverables" maxlength="300" placeholder="e.g. SEO Audit, Analytics Setup"></div>
+              </div>
               <div class="two-col" style="margin-top:10px;">
                 <div><label for="sCat">Category</label>
                   <select id="sCat">
@@ -701,6 +774,41 @@
     </div>
     <div class="row" id="artifactsExportRow" style="margin-bottom: 12px;"></div>
     <div id="artifactsBody" style="max-height: 65vh; overflow: auto; font-size: 13px;"></div>
+  </dialog>
+
+  <dialog id="messagesDialog" class="msg-dialog" style="max-width: 860px; width: 96vw;">
+    <div class="msg-shell">
+      <aside class="msg-sidebar">
+        <div class="row" style="justify-content:space-between; padding:12px 14px; border-bottom:1px solid var(--border);">
+          <strong style="font-size:14px;">Direct Messages</strong>
+          <button type="button" class="pill" id="msgRefreshBtn" style="padding:4px 9px; font-size:12px;">Refresh</button>
+        </div>
+        <div id="msgConvList" class="msg-conv-list"></div>
+      </aside>
+      <div class="msg-main">
+        <div class="msg-header">
+          <div class="row" style="gap:10px;">
+            <span class="avatar-circle" id="msgPeerAvatar">?</span>
+            <div>
+              <div style="font-weight:600; font-size:14px;" id="msgPeerName">Select a conversation</div>
+              <div class="hint" style="font-size:12px;" id="msgPeerSub">Direct human-to-human chat</div>
+            </div>
+          </div>
+          <div class="row" style="gap:8px;">
+            <button type="button" class="pill primary hidden" id="msgContextNegBtn">Start AI Negotiation</button>
+            <button type="button" class="pill" id="closeMessagesDlg">×</button>
+          </div>
+        </div>
+        <div id="msgThread" class="msg-thread">
+          <p class="hint" style="margin:auto;">Pick a conversation on the left or click “Message Freelancer” on any service.</p>
+        </div>
+        <form id="msgComposeForm" class="msg-compose">
+          <textarea id="msgInput" rows="1" maxlength="2000" placeholder="Type your message... (Enter to send, Shift+Enter for newline)"></textarea>
+          <button type="submit" class="pill primary" id="msgSendBtn">Send</button>
+        </form>
+        <p class="hint" id="msgStatusLine" style="margin:0; padding:0 14px 10px; font-size:12px;"></p>
+      </div>
+    </div>
   </dialog>
 
   <div id="notifToast" class="notif-toast hidden" role="status" aria-live="polite"></div>

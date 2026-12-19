@@ -667,6 +667,60 @@ def cancel_v2(neg_id: str, request: Request):
     return eng.public_view(neg_id, user["id"])
 
 
+class InterveneIn(BaseModel):
+    instruction_text: str = Field(default="", max_length=300)
+    max_budget: Optional[int] = Field(default=None, ge=500, le=10_000_000)
+    max_days: Optional[int] = Field(default=None, ge=1, le=365)
+    min_units: Optional[int] = Field(default=None, ge=1, le=200)
+    revisions: Optional[int] = Field(default=None, ge=0, le=30)
+    support_days: Optional[int] = Field(default=None, ge=0, le=365)
+    priority: Optional[Literal["scope", "price", "speed", "balanced"]] = None
+    quote: Optional[int] = Field(default=None, ge=500, le=10_000_000)
+    floor: Optional[int] = Field(default=None, ge=500, le=10_000_000)
+    days: Optional[int] = Field(default=None, ge=1, le=365)
+    units: Optional[int] = Field(default=None, ge=1, le=200)
+    support: Optional[int] = Field(default=None, ge=0, le=365)
+    payment_terms: Optional[str] = Field(default=None, max_length=120)
+    sync: bool = False
+
+
+@router.post("/negotiations/{neg_id}/intervene")
+def intervene_v2(neg_id: str, body: InterveneIn, request: Request):
+    """Owner-only live intervention: pause-safe update of instructions/limits + resume with updated constraints."""
+    user = _need_user(request)
+    row = _session_for_participant(neg_id, user["id"])
+    updates = body.model_dump(exclude={"instruction_text", "sync"}, exclude_none=True)
+    try:
+        out_row, meta = eng.apply_owner_intervention(
+            neg_id=neg_id,
+            user_id=user["id"],
+            updates=updates,
+            instruction_text=body.instruction_text,
+            run_sync=body.sync,
+            pace_s=0.0 if body.sync else config.TURN_PACE_SECONDS,
+        )
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+    if body.sync and out_row["status"] in ("PROPOSAL_READY", "NO_DEAL"):
+        _persist_v2_artifacts(neg_id)
+
+    other_id = row["freelancer_id"] if user["id"] == row["client_id"] else row["client_id"]
+    ms.add_notification(
+        user_id=other_id,
+        kind="intervention",
+        title="Negotiation instructions updated",
+        body=f"{user['name']} updated agent preferences and resumed the negotiation.",
+        target_type="negotiation",
+        target_id=neg_id,
+    )
+    view = eng.public_view(neg_id, user["id"])
+    view["intervention_meta"] = meta
+    return view
+
+
 class V2DealApproveIn(BaseModel):
     approved: bool = True
 
@@ -800,6 +854,7 @@ class FreelancerActivateIn(BaseModel):
     payment_terms: str = Field(default="50% upfront, 50% on delivery", max_length=120)
     strategy_preference: Literal["balanced", "firm", "cooperative"] = "balanced"
     deliverables: list[str] = Field(default_factory=list)
+    optional_deliverables: list[str] = Field(default_factory=list)
 
 
 @router.post("/freelancer/activate")
@@ -835,7 +890,7 @@ def activate_freelancer_agent(body: FreelancerActivateIn, request: Request):
         "extension": body.extension,
         "capacity": body.capacity,
         "mandatory_deliverables": body.deliverables,
-        "optional_deliverables": [],
+        "optional_deliverables": body.optional_deliverables,
         "payment_terms": body.payment_terms,
         "approval_mode": "auto",
         "strategy_preference": body.strategy_preference,
@@ -1004,6 +1059,145 @@ def freelancer_dashboard_summary(request: Request):
     }
 
 
+class MatchPreviewIn(BaseModel):
+    text: str = Field(default="", max_length=1500)
+    max_budget: Optional[int] = Field(default=None, ge=500, le=10_000_000)
+    max_days: Optional[int] = Field(default=None, ge=1, le=365)
+    work_summary: Optional[str] = Field(default=None, max_length=200)
+
+
+_PREVIEW_STOPWORDS = {
+    "need", "want", "looking", "with", "within", "under", "below", "above", "around",
+    "budget", "delivered", "delivery", "days", "day", "pages", "page", "project",
+    "work", "please", "help", "find", "make", "build", "create", "compulsory",
+    "mandatory", "required", "minimum", "maximum", "acceptable", "flexible", "that", "this",
+}
+
+_CATEGORY_KEYWORDS = {
+    "web-dev": ("website", "web", "e-commerce", "ecommerce", "react", "fastapi", "saas", "landing", "shopify", "wordpress", "frontend", "backend", "portal", "html"),
+    "ui-ux": ("ui/ux", "ui", "ux", "figma", "wireframe", "prototype", "interface"),
+    "app-dev": ("mobile", "android", "ios", "flutter", "react native", "app"),
+    "graphic-design": ("logo", "brand", "graphic", "poster", "banner", "illustration", "vector"),
+    "video-editing": ("video", "reel", "youtube", "motion", "editing", "captions", "thumbnail"),
+    "digital-marketing": ("seo", "marketing", "ads", "campaign", "social media", "copywriting"),
+}
+
+
+@router.post("/match-preview")
+def preview_freelancer_matches(body: MatchPreviewIn, request: Request):
+    """Lightweight, read-only background extraction + catalog discovery. Never creates sessions or leaks private floors."""
+    _ensure_policy_table()
+    user = store.user_for(request.cookies.get("tn_session"))
+    if user and _role_of(user["id"]) == "freelancer":
+        raise HTTPException(403, "Freelancer accounts cannot preview client matches.")
+
+    raw = (body.text or "").strip()
+    if len(raw) < 3 and body.max_budget is None:
+        return {
+            "ready": False,
+            "missing_fields": ["description", "budget"],
+            "extracted": None,
+            "matches_count": 0,
+            "candidates": [],
+        }
+
+    norm = nl_parser.normalize_spoken_numbers(raw)
+    extracted: dict = {}
+    budget: Optional[int] = body.max_budget
+    missing: list[str] = []
+
+    if raw:
+        try:
+            extracted = nl_parser.extract_client_brief(raw, use_llm=False)
+            if budget is None:
+                budget = int(extracted["max_budget"])
+        except ValueError:
+            missing.append("budget")
+    elif budget is None:
+        missing.append("budget")
+
+    # Parse deadline & explicit category even when budget is missing
+    day_matches = [int(d) for d in __import__("re").findall(r"\b(\d+)\s*(?:days?|d)\b", norm)]
+    explicit_days = body.max_days or (day_matches[0] if day_matches else None)
+    max_days = int(explicit_days or extracted.get("max_days") or 14)
+
+    lower_raw = raw.lower()
+    explicit_cats = {
+        cat for cat, kws in _CATEGORY_KEYWORDS.items()
+        if any(kw in lower_raw for kw in kws)
+    }
+    detected_cat = next(iter(explicit_cats), nl_parser._detect_category(raw))
+
+    tokens = {
+        w.strip(".,!?;:\"'()[]{}")
+        for w in lower_raw.split()
+    }
+    tokens = {t for t in tokens if len(t) > 3 and t not in _PREVIEW_STOPWORDS}
+
+    all_svcs = [
+        s for s in ms.list_services()
+        if not user or s["freelancer_id"] != user["id"]
+    ]
+    with store._lock:
+        active_pols = {
+            r["service"]
+            for r in store._db().execute("SELECT service FROM tn_policies").fetchall()
+        }
+
+    matched = []
+    for s in all_svcs:
+        # Respect hard delivery deadline when user specified one; NEVER exclude higher-priced listings!
+        if explicit_days is not None and int(s["delivery_days"]) > int(explicit_days):
+            continue
+        blob = f"{s['title']} {s['category']} {s['category_label']} {s['description']}".lower()
+        token_hits = sum(1 for t in tokens if t in blob)
+        cat_match = s["category"] in explicit_cats if explicit_cats else False
+        if explicit_cats:
+            if not cat_match and token_hits == 0:
+                continue
+        else:
+            if token_hits == 0:
+                continue
+        matched.append((cat_match, token_hits, s["id"] in active_pols, s["id"], s))
+
+    matched.sort(key=lambda x: (x[0], x[1], x[2], x[3]), reverse=True)
+    candidates = [
+        {
+            "service_id": s["id"],
+            "title": s["title"],
+            "category": s["category"],
+            "category_label": s["category_label"],
+            "listed_price": int(round(s["base_price"])),
+            "delivery_days": int(s["delivery_days"]),
+            "freelancer_name": s["freelancer_name"],
+            "ai_negotiation_enabled": s["id"] in active_pols,
+        }
+        for _, _, _, _, s in matched[:6]
+    ]
+
+    work_summary = (
+        body.work_summary
+        or extracted.get("work_summary")
+        or (raw[:160] if raw else "Custom freelance project")
+    )
+    return {
+        "ready": len(missing) == 0,
+        "missing_fields": missing,
+        "extracted": {
+            "work_summary": work_summary,
+            "category": detected_cat,
+            "max_budget": budget,
+            "max_days": max_days if explicit_days or extracted else None,
+            "target_units": extracted.get("target_units", 10),
+            "min_units": extracted.get("min_units", 7),
+            "mandatory_deliverables": extracted.get("mandatory_deliverables", []),
+            "flexible_summary": extracted.get("flexible_summary", ""),
+        },
+        "matches_count": len(matched),
+        "candidates": candidates,
+    }
+
+
 class AutoNegotiateIn(BaseModel):
     instruction: str = Field(default="", max_length=1500)
     service_id: Optional[int] = None
@@ -1012,9 +1206,14 @@ class AutoNegotiateIn(BaseModel):
     max_days: Optional[int] = Field(default=None, ge=1, le=365)
     target_units: Optional[int] = Field(default=None, ge=1, le=200)
     min_units: Optional[int] = Field(default=None, ge=1, le=200)
+    revisions: Optional[int] = Field(default=None, ge=0, le=30)
+    support_days: Optional[int] = Field(default=None, ge=0, le=365)
     mandatory_deliverables: Optional[list[str]] = None
+    optional_deliverables: Optional[list[str]] = None
+    payment_terms: Optional[str] = Field(default=None, max_length=120)
     compromise_notes: Optional[str] = Field(default=None, max_length=240)
-    priority: Optional[Literal["scope", "price", "speed"]] = None
+    priority: Optional[Literal["scope", "price", "speed", "balanced"]] = None
+    requirement_priorities: Optional[dict[str, Literal["must", "important", "flexible"]]] = None
     provider: Literal["auto", "mock", "gemini"] = "auto"
     sync: bool = False
 
@@ -1038,24 +1237,42 @@ def client_negotiate_auto(body: AutoNegotiateIn, request: Request):
             if body.max_budget is None:
                 raise HTTPException(422, str(e))
             extracted = {"work_summary": instr[:160], "max_budget": body.max_budget, "max_days": body.max_days or 14}
-    elif body.max_budget is None:
-        raise HTTPException(422, "Describe what you would like done and include your maximum budget (INR).")
+    elif body.max_budget is None or not (body.work_summary or "").strip():
+        raise HTTPException(422, "Enter your project requirements and maximum budget (INR).")
+
+    target_u = int(body.target_units if body.target_units is not None else extracted.get("target_units", 10))
+    min_u = int(body.min_units if body.min_units is not None else extracted.get("min_units", 7))
+    if body.target_units is not None and body.min_units is not None and min_u > target_u:
+        raise HTTPException(422, "Minimum acceptable scope cannot exceed target scope.")
+    if min_u > target_u:
+        min_u = target_u
+
+    req_prios = body.requirement_priorities or {}
+    revs = int(body.revisions if body.revisions is not None else extracted.get("revisions", 2))
+    sup = int(body.support_days if body.support_days is not None else extracted.get("support_days", 7))
+    m_deliv = (
+        body.mandatory_deliverables
+        if body.mandatory_deliverables is not None
+        else extracted.get("mandatory_deliverables", [])
+    )
+    opt_deliv = [str(x).strip() for x in (body.optional_deliverables or []) if str(x).strip()]
 
     brief = {
         "work_summary": (body.work_summary or extracted.get("work_summary") or instr or "Custom freelance project")[:200],
         "max_budget": int(body.max_budget or extracted["max_budget"]),
         "max_days": int(body.max_days or extracted.get("max_days", 14)),
-        "target_units": int(body.target_units or extracted.get("target_units", 10)),
-        "min_units": int(body.min_units or extracted.get("min_units", 7)),
-        "revisions": int(extracted.get("revisions", 2)),
-        "support_days": int(extracted.get("support_days", 7)),
+        "target_units": target_u,
+        "min_units": min_u,
+        "revisions": revs,
+        "support_days": sup,
         "priority": body.priority or extracted.get("priority", "scope"),
-        "mandatory_deliverables": body.mandatory_deliverables if body.mandatory_deliverables is not None else extracted.get("mandatory_deliverables", []),
+        "mandatory_deliverables": m_deliv,
+        "optional_deliverables": opt_deliv,
+        "payment_terms": (body.payment_terms or "50% upfront, 50% on delivery").strip(),
+        "requirement_priorities": req_prios,
         "compromise_notes": (body.compromise_notes or "").strip(),
         "persona": "balanced",
     }
-    if brief["min_units"] > brief["target_units"]:
-        brief["min_units"] = brief["target_units"]
 
     prov = resolve_provider(config.LLM_PROVIDER if body.provider == "auto" else body.provider)
 

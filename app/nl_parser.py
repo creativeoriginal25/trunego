@@ -64,7 +64,7 @@ class ClientBriefExtracted(BaseModel):
     support_days: int = Field(default=7, ge=0, le=365)
     mandatory_deliverables: list[str] = Field(default_factory=list)
     flexible_summary: str = Field(default="Open to fewer optional pages or slightly longer delivery if within budget")
-    priority: Literal["scope", "price", "speed"] = "scope"
+    priority: Literal["scope", "price", "speed", "balanced"] = "scope"
     extraction_method: str = "deterministic"
 
 
@@ -84,7 +84,7 @@ def extract_client_brief(text: str, use_llm: bool = False) -> dict:
                     "target_units (int, e.g. desired pages, default 10), min_units (int, minimum acceptable pages, default 7), "
                     "revisions (int, default 2), support_days (int, default 7), "
                     "mandatory_deliverables (list of strings), flexible_summary (short string), "
-                    "priority ('scope'|'price'|'speed'). "
+                    "priority ('scope'|'price'|'speed'|'balanced'). "
                     "If budget is missing or ambiguous, return {\"error\": \"missing_budget\"}."
                 )
                 data = parse_json(llm.complete_json(sys_p, raw))
@@ -149,9 +149,9 @@ def extract_client_brief(text: str, use_llm: bool = False) -> dict:
     if not mandatory and "compulsory" in s:
         mandatory.append("Core compulsory deliverables")
 
-    priority: Literal["scope", "price", "speed"] = (
+    priority: Literal["scope", "price", "speed", "balanced"] = (
         "speed" if any(w in s for w in ("urgent", "asap", "fast", "deadline")) else
-        ("price" if any(w in s for w in ("cheap", "lowest", "minimize cost", "save")) else "scope")
+        ("price" if any(w in s for w in ("cheap", "lowest", "minimize cost", "save")) else "balanced" if "balanced" in s else "scope")
     )
     flex_parts = []
     if min_units < target_units:

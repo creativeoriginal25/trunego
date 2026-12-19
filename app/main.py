@@ -61,7 +61,7 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import agreement as agreement_doc
-from . import artifacts, config, documents, freelance_router, graph, marketplace, negotiation_v2, quickmatch_router, rooms, store
+from . import artifacts, config, documents, freelance_router, graph, marketplace, messages_router, negotiation_v2, quickmatch_router, rooms, store
 from .llm import resolve_provider
 from .personas import PERSONAS
 from .schemas import MAX_TERMS, HumanMove, NegotiationConfig, PersonaKey, SideBrief
@@ -75,6 +75,7 @@ app.include_router(negotiation_v2.router)
 app.include_router(quickmatch_router.router)
 app.include_router(artifacts.router)
 app.include_router(freelance_router.router)
+app.include_router(messages_router.router)
 
 
 def _page(request: Request, name: str, status: int = 200) -> HTMLResponse:
